@@ -1234,6 +1234,14 @@ async function doFetchQuota(reqEpoch) {
   });
 
   const url = `${prefix}/_/BardChatUi/data/batchexecute?${params.toString()}`;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const fetchTimeout = controller
+    ? setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {}
+      }, 15_000)
+    : null;
   let res;
   try {
     res = await window.fetch(url, {
@@ -1241,9 +1249,12 @@ async function doFetchQuota(reqEpoch) {
       credentials: 'include',
       headers: {'content-type': 'application/x-www-form-urlencoded;charset=utf-8'},
       body: body.toString(),
+      ...(controller ? {signal: controller.signal} : {}),
     });
   } catch (err) {
     return {ok: false, reason: 'network_error', message: tr('err_network', err?.message ?? err)};
+  } finally {
+    if (fetchTimeout !== null) clearTimeout(fetchTimeout);
   }
 
   if (disposed || reqEpoch !== state.epoch) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -367,6 +368,21 @@ func (m *CommandManager) SendInputWithContext(ctx context.Context, chatID, id, i
 		if done {
 			return nil, fmt.Errorf("command %s has already exited", id)
 		}
+		var stopDeadline func() bool
+		if ctx != nil {
+			if dw, ok := rc.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				if dl, hasDL := ctx.Deadline(); hasDL {
+					_ = dw.SetWriteDeadline(dl)
+				}
+				stopDeadline = context.AfterFunc(ctx, func() {
+					_ = dw.SetWriteDeadline(time.Now())
+				})
+				defer func() {
+					stopDeadline()
+					_ = dw.SetWriteDeadline(time.Time{})
+				}()
+			}
+		}
 		if _, err := io.WriteString(rc.stdin, input); err != nil {
 			return nil, err
 		}
@@ -442,7 +458,7 @@ func terminateCommands(toStop []*runningCommand) {
 		if rc.cmd != nil && rc.cmd.Process != nil {
 			pgid = rc.cmd.Process.Pid
 		}
-		if pgid > 0 && (!done || syscall.Kill(-pgid, 0) == nil) {
+		if pgid > 0 && !done {
 			_ = syscall.Kill(-pgid, syscall.SIGTERM)
 			active = append(active, targetProc{rc: rc, pgid: pgid})
 		} else {
@@ -520,13 +536,31 @@ func (m *CommandManager) sweepExpired() {
 	if len(m.items) <= maxRetainedCommands {
 		return
 	}
+	type completedEntry struct {
+		id       string
+		finished time.Time
+	}
+	var remaining []completedEntry
 	for id, rc := range m.items {
 		rc.mu.Lock()
-		expired := rc.completed && now.Sub(rc.finished) > finishedTTL
+		completed := rc.completed
+		finished := rc.finished
 		rc.mu.Unlock()
-		if expired {
+		if completed && now.Sub(finished) > finishedTTL {
 			delete(m.items, id)
+		} else if completed {
+			remaining = append(remaining, completedEntry{id: id, finished: finished})
 		}
+	}
+	if len(m.items) <= maxRetainedCommands || len(remaining) == 0 {
+		return
+	}
+	sort.Slice(remaining, func(i, j int) bool {
+		return remaining[i].finished.Before(remaining[j].finished)
+	})
+	excess := len(m.items) - maxRetainedCommands
+	for i := 0; i < excess && i < len(remaining); i++ {
+		delete(m.items, remaining[i].id)
 	}
 }
 

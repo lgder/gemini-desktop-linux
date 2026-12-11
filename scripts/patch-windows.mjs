@@ -29,8 +29,22 @@ function getArg(flag) {
 }
 
 const restoreMode = args.includes('--restore');
+const enableInspect = args.includes('--enable-inspect');
 const repoDir = path.resolve(getArg('--repo') || path.resolve(__dirname, '..'));
 const explicitAppDir = getArg('--app-dir');
+
+function writeFileAtomic(targetPath, data) {
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, data);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, {force: true});
+    } catch {}
+    throw err;
+  }
+}
 
 function findGeminiInstall() {
   const candidates = [];
@@ -156,7 +170,7 @@ function writeAsar(outPath, header, packedFiles) {
   prefix.writeUInt32LE(innerPickleSize, 8);
   prefix.writeUInt32LE(headerJson.length, 12);
 
-  fs.writeFileSync(outPath, Buffer.concat([prefix, headerPadded, ...chunks]));
+  writeFileAtomic(outPath, Buffer.concat([prefix, headerPadded, ...chunks]));
 }
 
 function patchOnce(packedFiles, key, re, repl, label) {
@@ -199,9 +213,17 @@ console.log(`Target exe : ${exePath}`);
 console.log(`Target asar: ${asarPath}`);
 
 const currentFuse = readAsarFuseState(exePath);
-if (currentFuse.asarIntegrityEnabled || !fs.existsSync(exeBackup) || !fs.existsSync(asarBackup)) {
-  console.log('Refreshing .orig backups from unpatched official binaries...');
+let currentAsarPatched = false;
+try {
+  const probe = loadAsar(asarPath);
+  currentAsarPatched = probe.packedFiles.has('src/linux-userscripts.cjs');
+} catch {}
+if (!fs.existsSync(exeBackup) || currentFuse.asarIntegrityEnabled) {
+  console.log('Refreshing Gemini.exe.orig backup from unpatched official binary...');
   fs.copyFileSync(exePath, exeBackup);
+}
+if (!fs.existsSync(asarBackup) || (currentFuse.asarIntegrityEnabled && !currentAsarPatched)) {
+  console.log('Refreshing app.asar.orig backup from unpatched official archive...');
   fs.copyFileSync(asarPath, asarBackup);
 } else {
   console.log('Patching from existing .orig backups...');
@@ -284,7 +306,9 @@ writeAsar(asarPath, header, packedFiles);
 
 const {buf, fuseOffset} = readAsarFuseState(exeBackup);
 buf[fuseOffset + FUSE_ENABLE_ASAR_INTEGRITY] = 0x30;
-buf[fuseOffset + FUSE_ENABLE_NODE_CLI_INSPECT] = 0x31;
-fs.writeFileSync(exePath, buf);
+if (enableInspect) {
+  buf[fuseOffset + FUSE_ENABLE_NODE_CLI_INSPECT] = 0x31;
+}
+writeFileAtomic(exePath, buf);
 
 console.log('Done! Restart Gemini Desktop and open Desktop Settings (Ctrl+,) -> Scripts.');

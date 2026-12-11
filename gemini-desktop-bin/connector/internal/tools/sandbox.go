@@ -335,6 +335,18 @@ func resolveExistingMaskTarget(p string, expectDir bool) (string, bool) {
 	return resolved, true
 }
 
+func isBlockedSandboxEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "BASH_FUNC_") {
+		return true
+	}
+	switch upper {
+	case "PATH", "TMPDIR", "HOME", "BASH_ENV", "ENV", "GCONV_PATH", "LOCPATH", "HOSTALIASES", "PYTHONSTARTUP", "PYTHONHOME":
+		return true
+	}
+	return false
+}
+
 func sanitizedEnv(extra []string, tmpDir string) []string {
 	envMap := map[string]string{
 		"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -351,7 +363,7 @@ func sanitizedEnv(extra []string, tmpDir string) []string {
 	for _, kv := range extra {
 		if idx := strings.IndexByte(kv, '='); idx > 0 {
 			k := kv[:idx]
-			if k == "LD_PRELOAD" || k == "LD_LIBRARY_PATH" {
+			if isBlockedSandboxEnvKey(k) {
 				continue
 			}
 			envMap[k] = kv[idx+1:]

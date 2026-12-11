@@ -15,12 +15,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	DefaultWindowsPipe = `\\.\pipe\Google.Gemini.Connector`
 	DefaultSocketName  = "google-gemini-connector.sock"
 	maxNDJSONLineBytes = 4 << 20
+	ipcWriteTimeout    = 5 * time.Second
 )
 
 // Message represents an incoming NDJSON command from the desktop shell.
@@ -284,7 +286,11 @@ func (s *Server) SocketPath() string {
 
 // Serve accepts shell connections and processes NDJSON until ctx is canceled or BYE arrives.
 func (s *Server) Serve(ctx context.Context) error {
-	defer s.Close()
+	var connWG sync.WaitGroup
+	defer func() {
+		_ = s.Close()
+		connWG.Wait()
+	}()
 
 	go func() {
 		<-ctx.Done()
@@ -307,7 +313,16 @@ func (s *Server) Serve(ctx context.Context) error {
 				return fmt.Errorf("ipc: accept: %w", err)
 			}
 		}
-		s.handleConn(ctx, conn)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		}
+		connWG.Add(1)
+		go func(c net.Conn) {
+			defer connWG.Done()
+			s.handleConn(ctx, c)
+		}(conn)
 	}
 }
 
@@ -401,12 +416,13 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	s.wmu.Unlock()
 
 	defer func() {
+		// Close conn before locking s.wmu so any in-flight writeJSON unblocks immediately.
+		_ = conn.Close()
 		s.wmu.Lock()
 		if s.conn == conn {
 			s.conn = nil
 		}
 		s.wmu.Unlock()
-		_ = conn.Close()
 	}()
 
 	reader := bufio.NewReaderSize(conn, 64*1024)
@@ -473,7 +489,12 @@ func (s *Server) writeJSON(v any) error {
 	if s.conn == nil {
 		return nil
 	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(ipcWriteTimeout))
 	_, err = s.conn.Write(data)
+	if err != nil {
+		_ = s.conn.Close()
+		s.conn = nil
+	}
 	return err
 }
 

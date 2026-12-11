@@ -286,10 +286,24 @@ function updateWidgetUI() {
   widgetBtn.title = lines.join('\n');
 }
 
+function markExistingTurnsSent() {
+  const nodes = document.querySelectorAll?.(BODY_SELECTOR) || [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const id = String(nodes[i]?.id || '').replace(/^model-response-message-content/, '');
+    if (id && nodes[i]?.getAttribute?.('aria-busy') === 'false') {
+      sentTurns.add(id);
+    }
+  }
+}
+
 function toggleEnabled() {
   saveEnabled(!enabled);
   if (!enabled) {
     lastDeliveryError = false;
+    scanTimer = clearTimer(scanTimer);
+    activeTurn = null;
+  } else {
+    markExistingTurnsSent();
   }
   updateWidgetUI();
   showToast(enabled ? tr('toast_on') : tr('toast_off'));
@@ -675,26 +689,38 @@ document.addEventListener?.('visibilitychange', onVisibilityChange);
 window.addEventListener?.('popstate', onPopState);
 window.addEventListener?.('storage', onStorage);
 
-if (typeof MutationObserver === 'function' && document.documentElement) {
+if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
   observer = new MutationObserver(records => {
     if (disposed) return;
-    const sawBusyStart = records.some(
-      ({attributeName, target}) =>
+    let sawExternal = false;
+    let sawBusyStart = false;
+    for (let i = 0; i < records.length; i += 1) {
+      const {attributeName, target} = records[i];
+      if (target && (widgetBtn?.contains?.(target) || toastEl?.contains?.(target))) {
+        continue;
+      }
+      sawExternal = true;
+      if (
         attributeName === 'aria-busy' &&
         typeof target?.matches === 'function' &&
         target.matches(BODY_SELECTOR) &&
-        target.getAttribute('aria-busy') === 'true',
-    );
+        target.getAttribute('aria-busy') === 'true'
+      ) {
+        sawBusyStart = true;
+      }
+    }
+    if (!sawExternal) return;
+    if (!widgetBtn || !isElementConnected(widgetBtn)) {
+      scheduleMount();
+    }
+    if (!enabled) return;
     if (sawBusyStart) {
       scanReplyCompletion();
     } else {
       scheduleScan(120);
     }
-    if (!widgetBtn || !isElementConnected(widgetBtn)) {
-      scheduleMount();
-    }
   });
-  observer.observe(document.documentElement, {
+  observer.observe(document.body || document.documentElement, {
     subtree: true,
     childList: true,
     attributes: true,

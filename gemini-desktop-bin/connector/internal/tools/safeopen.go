@@ -67,13 +67,15 @@ func safeReadFile(target string, verifyFn func(realPath string) error, maxBytes 
 		return nil, &fileTooLargeError{path: target, size: finfo.Size(), limit: maxBytes}
 	}
 
-	fdLink := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
-	if realPath, rerr := os.Readlink(fdLink); rerr == nil {
+	if verifyFn != nil {
+		fdLink := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
+		realPath, rerr := os.Readlink(fdLink)
+		if rerr != nil {
+			return nil, fmt.Errorf("%w: resolve fd path: %v", errSymlinkRace, rerr)
+		}
 		realPath = filepath.Clean(strings.TrimSuffix(realPath, " (deleted)"))
-		if verifyFn != nil {
-			if verr := verifyFn(realPath); verr != nil {
-				return nil, fmt.Errorf("%w: %v", errSymlinkRace, verr)
-			}
+		if verr := verifyFn(realPath); verr != nil {
+			return nil, fmt.Errorf("%w: %v", errSymlinkRace, verr)
 		}
 	}
 

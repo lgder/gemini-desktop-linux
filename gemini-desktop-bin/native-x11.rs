@@ -175,14 +175,21 @@ impl Paste {
             display.conn.xtest_get_version(2, 2)?.reply()?;
             let setup = display.conn.setup();
             let first = setup.min_keycode;
-            let count = setup.max_keycode - first + 1;
+            if setup.max_keycode < first {
+                return Err("Invalid X11 keycode range".into());
+            }
+            let count = (setup.max_keycode - first).saturating_add(1);
             let mapping = display.conn.get_keyboard_mapping(first, count)?.reply()?;
+            let per_keycode = usize::from(mapping.keysyms_per_keycode);
+            if per_keycode == 0 {
+                return Err("Empty X11 keyboard mapping".into());
+            }
             let keycode = |symbol| {
                 mapping
                     .keysyms
-                    .chunks(mapping.keysyms_per_keycode as usize)
+                    .chunks(per_keycode)
                     .position(|row| row.contains(&symbol))
-                    .map(|i| first + i as u8)
+                    .map(|i| first.saturating_add(i as u8))
             };
             let control = keycode(0xffe3).ok_or("Control_L is absent from the keymap")?;
             let v = keycode(0x76).ok_or("V is absent from the keymap")?;
@@ -206,25 +213,31 @@ impl Paste {
                     .xtest_fake_input(KEY_PRESS_EVENT, self.control, CURRENT_TIME, d.root, 0, 0, 0)?
                     .check()?;
             }
-            d.conn
-                .xtest_fake_input(KEY_PRESS_EVENT, self.v, CURRENT_TIME, d.root, 0, 0, 0)?
-                .check()?;
-            d.conn
-                .xtest_fake_input(KEY_RELEASE_EVENT, self.v, CURRENT_TIME, d.root, 0, 0, 0)?
-                .check()?;
-            if !held {
+            let send_v_res = (|| -> XResult<()> {
                 d.conn
-                    .xtest_fake_input(
-                        KEY_RELEASE_EVENT,
-                        self.control,
-                        CURRENT_TIME,
-                        d.root,
-                        0,
-                        0,
-                        0,
-                    )?
+                    .xtest_fake_input(KEY_PRESS_EVENT, self.v, CURRENT_TIME, d.root, 0, 0, 0)?
                     .check()?;
+                d.conn
+                    .xtest_fake_input(KEY_RELEASE_EVENT, self.v, CURRENT_TIME, d.root, 0, 0, 0)?
+                    .check()?;
+                Ok(())
+            })();
+            if !held {
+                let release_res = d.conn.xtest_fake_input(
+                    KEY_RELEASE_EVENT,
+                    self.control,
+                    CURRENT_TIME,
+                    d.root,
+                    0,
+                    0,
+                    0,
+                );
+                if let Ok(cookie) = release_res {
+                    let _ = cookie.check();
+                }
+                let _ = d.conn.flush();
             }
+            send_v_res?;
             d.conn.flush()?;
             Ok(())
         })()

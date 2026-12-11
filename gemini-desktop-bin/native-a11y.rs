@@ -292,25 +292,27 @@ pub fn elements() -> Vec<A11yElement> {
     let Some((frame, _, _, _)) = active_frame() else {
         return Vec::new();
     };
-    scan(frame, false)
-        .into_iter()
-        .take(128)
-        .map(|node| {
-            let value = node
-                .text()
-                .map(|text| {
-                    owned_string(unsafe { atspi_text_get_text(text.0, 0, 1024, ptr::null_mut()) })
-                })
-                .unwrap_or_default();
-            A11yElement {
-                role: node.role(),
-                name: node.name(),
-                automation_id: String::new(),
-                value,
-                bounds: node.bounds(),
-            }
-        })
-        .collect()
+    let deadline = Instant::now() + Duration::from_millis(400);
+    let mut out = Vec::new();
+    for node in scan(frame, false).into_iter().take(128) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let value = node
+            .text()
+            .map(|text| {
+                owned_string(unsafe { atspi_text_get_text(text.0, 0, 1024, ptr::null_mut()) })
+            })
+            .unwrap_or_default();
+        out.push(A11yElement {
+            role: node.role(),
+            name: node.name(),
+            automation_id: String::new(),
+            value,
+            bounds: node.bounds(),
+        });
+    }
+    out
 }
 pub fn focus(handle: &str) -> bool {
     let Ok(_guard) = LOCK.lock() else {

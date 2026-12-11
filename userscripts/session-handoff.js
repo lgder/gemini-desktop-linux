@@ -1418,6 +1418,7 @@ function start() {
   if (typeof MutationObserver === 'function') {
     observer = new MutationObserver(mutations => {
       if (disposed) return;
+      if (widgetRoot && isElementConnected(widgetRoot)) return;
       for (let i = 0; i < mutations.length; i++) {
         const t = mutations[i].target;
         if (t && (widgetRoot?.contains?.(t) || popoverEl?.contains?.(t) || toastEl?.contains?.(t))) {

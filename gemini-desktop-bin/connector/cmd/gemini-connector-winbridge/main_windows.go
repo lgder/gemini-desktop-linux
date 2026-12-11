@@ -190,14 +190,19 @@ func connectPipeOverlapped(ctx context.Context, h windows.Handle) error {
 	}
 
 	done := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
 			_ = windows.CancelIoEx(h, &ov)
 		case <-done:
 		}
 	}()
-	defer close(done)
+	defer func() {
+		close(done)
+		<-watcherDone
+	}()
 
 	_, err = windows.WaitForSingleObject(ev, windows.INFINITE)
 	if err != nil {
@@ -241,10 +246,22 @@ func serveLoop(ctx context.Context, pipeName, remoteAddr string, logger *log.Log
 }
 
 type overlappedPipe struct {
-	h windows.Handle
+	h      windows.Handle
+	mu     sync.Mutex
+	closed bool
+}
+
+func (p *overlappedPipe) isClosed() bool {
+	p.mu.Lock()
+	c := p.closed
+	p.mu.Unlock()
+	return c
 }
 
 func (p *overlappedPipe) Read(b []byte) (int, error) {
+	if p.isClosed() {
+		return 0, io.EOF
+	}
 	ev, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return 0, err
@@ -277,6 +294,9 @@ func (p *overlappedPipe) Read(b []byte) (int, error) {
 }
 
 func (p *overlappedPipe) Write(b []byte) (int, error) {
+	if p.isClosed() {
+		return 0, net.ErrClosed
+	}
 	ev, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return 0, err
@@ -302,21 +322,33 @@ func (p *overlappedPipe) Write(b []byte) (int, error) {
 	return int(n), nil
 }
 
-func (p *overlappedPipe) Close() {
+// Cancel aborts in-flight overlapped I/O without closing the handle.
+func (p *overlappedPipe) Cancel() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	p.mu.Unlock()
 	_ = windows.CancelIoEx(p.h, nil)
+}
+
+// Close disconnects and closes the underlying handle. Must be called only after all I/O goroutines have exited.
+func (p *overlappedPipe) Close() {
+	p.Cancel()
 	_, _, _ = procDisconnectNamedPip.Call(uintptr(p.h))
 	_ = windows.CloseHandle(p.h)
 }
 
 func bridgeSession(ctx context.Context, h windows.Handle, remoteAddr string, logger *log.Logger) {
 	pipe := &overlappedPipe{h: h}
-	var closeOnce sync.Once
+	defer pipe.Close()
 
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 	tcpConn, err := dialer.DialContext(ctx, "tcp", remoteAddr)
 	if err != nil {
 		logger.Printf("[winbridge] Dial tcp://%s failed: %v", remoteAddr, err)
-		pipe.Close()
 		return
 	}
 	if tc, ok := tcpConn.(*net.TCPConn); ok {
@@ -324,19 +356,22 @@ func bridgeSession(ctx context.Context, h windows.Handle, remoteAddr string, log
 	}
 	logger.Printf("[winbridge] Connected pipe client to tcp://%s", remoteAddr)
 
-	closeBoth := func() {
-		closeOnce.Do(func() {
+	var cancelIOOnce sync.Once
+	cancelIO := func() {
+		cancelIOOnce.Do(func() {
 			_ = tcpConn.Close()
-			pipe.Close()
+			pipe.Cancel()
 		})
 	}
-	defer closeBoth()
+	defer cancelIO()
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		<-sessionCtx.Done()
-		closeBoth()
+		cancelIO()
 	}()
 
 	var wg sync.WaitGroup
@@ -356,5 +391,7 @@ func bridgeSession(ctx context.Context, h windows.Handle, remoteAddr string, log
 		}
 	}()
 	wg.Wait()
-	logger.Printf("[winbridge] Session closed (%s)", fmt.Sprintf("tcp://%s", remoteAddr))
+	cancel()
+	<-watcherDone
+	logger.Printf("[winbridge] Session closed (tcp://%s)", remoteAddr)
 }

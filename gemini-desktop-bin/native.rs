@@ -5,12 +5,12 @@ use napi::{Env, Error, Result};
 use napi_derive::napi;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::io::{AsRawFd, IntoRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "native-a11y.rs"]
 mod a11y;
@@ -107,11 +107,8 @@ fn xdg_state_dir() -> PathBuf {
 
 fn connector_socket_path(pipe_name: &str) -> PathBuf {
     let trimmed = pipe_name.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .to_ascii_lowercase()
-            .starts_with(r"\\.\pipe\")
-    {
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || lower.starts_with(r"\\.\pipe\") || lower.starts_with("//./pipe/") {
         if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
             return PathBuf::from(runtime).join("google-gemini-connector.sock");
         }
@@ -255,18 +252,20 @@ impl LogFileState {
         let Ok(meta) = file.metadata() else {
             return LogTailResult::default();
         };
+        const MAX_TAIL_BYTES: u64 = 16 * 1024 * 1024;
         let len = meta.len();
         if len == 0 || max_bytes == 0 {
             return LogTailResult::default();
         }
-        let max_u64 = max_bytes as u64;
+        let max_u64 = (max_bytes as u64).min(MAX_TAIL_BYTES);
         let truncated = len > max_u64;
         let start = if truncated { len - max_u64 } else { 0 };
+        let to_read = len - start;
         if file.seek(SeekFrom::Start(start)).is_err() {
             return LogTailResult::default();
         }
-        let mut buf = Vec::with_capacity((len - start) as usize);
-        if file.read_to_end(&mut buf).is_err() {
+        let mut buf = Vec::with_capacity(to_read as usize);
+        if file.take(to_read).read_to_end(&mut buf).is_err() {
             return LogTailResult::default();
         }
         let mut text = String::from_utf8_lossy(&buf).into_owned();
@@ -414,12 +413,20 @@ pub fn ping() -> &'static str {
 }
 
 fn open_tcp_connector_fd(addr_str: &str) -> i32 {
-    let Ok(addrs) = addr_str.to_socket_addrs() else {
+    let addrs: Vec<SocketAddr> = if let Ok(addr) = addr_str.parse::<SocketAddr>() {
+        vec![addr]
+    } else if let Ok(iter) = addr_str.to_socket_addrs() {
+        iter.collect()
+    } else {
         return -1;
     };
-    let timeout = Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(2);
     for addr in addrs {
-        let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) else {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(stream) = TcpStream::connect_timeout(&addr, remaining) else {
             continue;
         };
         let _ = stream.set_nodelay(true);

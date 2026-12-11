@@ -407,6 +407,9 @@ func NewApp(opts Options) (*App, error) {
 			OnSetSessions: func(keys []string) {
 				sessMgr.SetDesired(nil, keys)
 			},
+			OnBye: func() {
+				sessMgr.SetDesired(nil, nil)
+			},
 		})
 		if err != nil {
 			rpcClient.Close()

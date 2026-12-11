@@ -84,6 +84,7 @@ lint-js: ## Check JavaScript/CommonJS syntax
 	node --check gemini-desktop-bin/linux-auth.cjs
 	node --check gemini-desktop-bin/linux-userscripts.cjs
 	node --check gemini-desktop-bin/linux-settings-userscripts.js
+	node --check scripts/patch-windows.mjs
 	for f in userscripts/*.js; do
 		[[ -f "$$f" ]] || continue
 		node --check "$$f"
