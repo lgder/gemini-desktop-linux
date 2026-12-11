@@ -51,7 +51,7 @@ prepare() {
 
   (
     cd "${_src}/connector"
-    GOMODCACHE="${srcdir}/go-mod" go mod download
+    GOMODCACHE="${srcdir}/go-mod" go mod download -modcacherw
   )
 }
 

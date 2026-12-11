@@ -126,7 +126,7 @@ ensure_go_deps() {
   echo "Downloading Go connector module dependencies..."
   (
     cd "${SRC_DIR}/connector"
-    GOMODCACHE="$go_mod_cache" go mod download
+    GOMODCACHE="$go_mod_cache" go mod download -modcacherw
   )
   printf '%s\n' "$desired" > "$stamp"
 }
@@ -621,7 +621,10 @@ cmd_arch() {
 
   local arch_dir="${REPO_ROOT}/.tmp/build/arch"
   local build_dir="${arch_dir}/build"
-  rm -rf "$arch_dir"
+  if [[ -e "$arch_dir" ]]; then
+    chmod -R u+w "$arch_dir" 2>/dev/null || true
+    rm -rf "$arch_dir"
+  fi
   mkdir -p "$build_dir"
 
   if [[ "${FROM_TAG:-0}" == "1" ]]; then
@@ -649,18 +652,26 @@ cmd_arch() {
       --exclude='gemini-desktop-bin/*.pkg.tar.*' \
       -cf - README.md gemini-desktop-bin | tar -C "$local_src" -xf -
 
+    local has_go=0
+    if command -v go >/dev/null 2>&1; then
+      has_go=1
+    fi
+
     node -e '
 const fs = require("node:fs");
-const [srcPkgbuild, dstPkgbuild, localSrc] = process.argv.slice(1);
+const [srcPkgbuild, dstPkgbuild, localSrc, hasGo] = process.argv.slice(1);
 let text = fs.readFileSync(srcPkgbuild, "utf8");
 text = text.replace(/\n\s*"\$\{pkgname\}::git\+[^\n]+"/, "");
 text = text.replace(/\n\s*'\''SKIP'\''\)/, ")");
+if (hasGo === "1") {
+  text = text.replace(/(^makedepends=\([^)]*)\s*'\''go'\''/m, "$1");
+}
 text = text.replace(
   /prepare\(\)\s*\{/,
   `prepare() {\n  rm -rf "\${srcdir}/\${pkgname}"\n  mkdir -p "\${srcdir}/\${pkgname}"\n  cp -a ${JSON.stringify(localSrc)}/. "\${srcdir}/\${pkgname}/"`
 );
 fs.writeFileSync(dstPkgbuild, text, "utf8");
-' "$PKGBUILD_PATH" "${work_dir}/PKGBUILD" "$local_src"
+' "$PKGBUILD_PATH" "${work_dir}/PKGBUILD" "$local_src" "$has_go"
 
     (
       cd "$work_dir"
