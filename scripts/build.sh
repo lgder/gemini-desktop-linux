@@ -650,7 +650,7 @@ cmd_arch() {
       --exclude='gemini-desktop-bin/*.crx3' \
       --exclude='gemini-desktop-bin/*.tar.gz' \
       --exclude='gemini-desktop-bin/*.pkg.tar.*' \
-      -cf - README.md gemini-desktop-bin | tar -C "$local_src" -xf -
+      -cf - README.md gemini-desktop-bin userscripts | tar -C "$local_src" -xf -
 
     local has_go=0
     if command -v go >/dev/null 2>&1; then

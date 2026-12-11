@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -937,6 +938,9 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('wide-chat.js'));
     assert.ok(filenames.includes('export-chat.js'));
     assert.ok(filenames.includes('auto-allow-actions.js'));
+    assert.ok(filenames.includes('quota-monitor.js'));
+    assert.ok(filenames.includes('session-handoff.js'));
+    assert.ok(filenames.includes('koebridge.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -953,6 +957,15 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       if (s.filename === 'auto-allow-actions.js') {
         assert.equal(s.target, 'all');
         assert.match(s.description, /bottom-left toolbar|左下角/);
+      }
+      if (s.filename === 'quota-monitor.js') {
+        assert.equal(s.target, 'all');
+      }
+      if (s.filename === 'session-handoff.js') {
+        assert.equal(s.target, 'main');
+      }
+      if (s.filename === 'koebridge.js') {
+        assert.equal(s.target, 'all');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -2076,4 +2089,122 @@ test('built-in export-chat.js skips streaming chat mutations and debounces menu 
   assert.ok(dynMenu.querySelector('#gdu-export-menu-item'), 'export menu item should be injected after debounce');
 
   wc._window.__geminiUserscripts.cleanupAll();
+});
+
+test('built-in quota-monitor.js and session-handoff.js load cleanly', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  assert.ok(mgr.listScripts().some(s => s.filename === 'quota-monitor.js'));
+  assert.ok(mgr.listScripts().some(s => s.filename === 'session-handoff.js'));
+  assert.ok(mgr.listScripts().some(s => s.filename === 'koebridge.js'));
+});
+
+test('KoeBridge UDS transport builds deterministic event_id, truncates UTF-8 safely, and completes handshake', async t => {
+  const id1 = userscripts.buildKoeBridgeEventId('gemini', 'conv-1', 'turn-1');
+  const id2 = userscripts.buildKoeBridgeEventId('gemini', 'conv-1', 'turn-1');
+  assert.match(id1, /^evt_[0-9a-f]{16}$/);
+  assert.equal(id1, id2);
+  assert.notEqual(id1, userscripts.buildKoeBridgeEventId('gemini', 'conv-1', 'turn-2'));
+
+  const truncated = userscripts.truncateUtf8('你好世界', 7);
+  assert.equal(truncated, '你好');
+  assert.equal(Buffer.byteLength(truncated, 'utf8'), 6);
+
+  assert.equal(
+    userscripts.resolveKoeBridgeSocketPath({KOEBRIDGE_EVENTS_SOCK: '/tmp/custom.sock', XDG_RUNTIME_DIR: '/run/user/1000'}),
+    '/tmp/custom.sock',
+  );
+  assert.equal(
+    userscripts.resolveKoeBridgeSocketPath({XDG_RUNTIME_DIR: '/run/user/1000'}),
+    path.join('/run/user/1000', 'koebridge', 'events.sock'),
+  );
+
+  const silentRes = await userscripts.sendKoeBridgeReply({sessionId: 'c1', turnId: 't1', text: 'hi', silent: true});
+  assert.equal(silentRes.ok, true);
+  assert.equal(silentRes.delivered, false);
+  assert.equal(silentRes.ack, 'silent');
+
+  const sockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gdu-koe-'));
+  const sockPath = path.join(sockDir, 'events.sock');
+  t.after(() => fs.rmSync(sockDir, {recursive: true, force: true}));
+
+  const received = [];
+  let nextAckKind = 'accepted';
+  const server = net.createServer(conn => {
+    conn.write(JSON.stringify({kind: 'welcome', schema_version: 1, socket: 'events', max_frame_bytes: 262144}) + '\n');
+    let buf = '';
+    conn.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const idx = buf.indexOf('\n');
+      if (idx < 0) return;
+      const msg = JSON.parse(buf.slice(0, idx));
+      received.push(msg);
+      conn.write(
+        JSON.stringify({
+          schema_version: 1,
+          event_id: msg.event_id,
+          ack: nextAckKind,
+          queued: nextAckKind === 'accepted',
+        }) + '\n',
+      );
+      conn.end();
+    });
+  });
+  await new Promise(resolve => server.listen(sockPath, resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const okRes = await userscripts.sendKoeBridgeReply(
+    {sessionId: 'conv-42', turnId: 'turn-9', text: 'Hello **KoeBridge**', silent: false},
+    {socketPath: sockPath},
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.delivered, true);
+  assert.equal(okRes.ack, 'accepted');
+  assert.equal(okRes.queued, true);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].schema_version, 1);
+  assert.equal(received[0].event_type, 'assistant.final');
+  assert.equal(received[0].source.harness, 'gemini');
+  assert.equal(received[0].session_id, 'conv-42');
+  assert.equal(received[0].turn_id, 'turn-9');
+  assert.equal(received[0].payload.text, 'Hello **KoeBridge**');
+  assert.equal(received[0].payload.format, 'markdown');
+  assert.equal(received[0].payload.status, 'completed');
+
+  nextAckKind = 'rejected';
+  const rejRes = await userscripts.sendKoeBridgeReply(
+    {sessionId: 'conv-42', turnId: 'turn-10', text: 'bad', silent: false},
+    {socketPath: sockPath},
+  );
+  assert.equal(rejRes.ok, true);
+  assert.equal(rejRes.delivered, false);
+  assert.equal(rejRes.ack, 'rejected');
+
+  const handlers = new Map();
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  const mgr = userscripts._createManagerForTests({
+    env: {...env, KOEBRIDGE_EVENTS_SOCK: sockPath},
+    electron: {
+      app: appEmitter,
+      ipcMain: {handle: (ch, fn) => handlers.set(ch, fn)},
+    },
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.init();
+  assert.ok(handlers.has('linux:koebridge-send'));
+  const unauth = await handlers.get('linux:koebridge-send')(
+    {senderFrame: {url: 'https://evil.example/'}},
+    {sessionId: 'c', turnId: 't', text: 'x'},
+  );
+  assert.equal(unauth.ok, false);
+  assert.equal(unauth.error, 'unauthorized');
 });

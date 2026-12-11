@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 
+const crypto = require('node:crypto');
 const defaultFs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const METADATA_SCAN_LINES = 40;
 const VALID_TARGETS = new Set(['all', 'main', 'minichat']);
+
+const KOEBRIDGE_SCHEMA_VERSION = 1;
+const KOEBRIDGE_EVENT_TYPE = 'assistant.final';
+const KOEBRIDGE_HARNESS = 'gemini';
+const KOEBRIDGE_CLIENT_KIND = 'desktop';
+const KOEBRIDGE_ADAPTER_ID = 'gemini-desktop-userscript-v1';
+const KOEBRIDGE_ORIGIN = 'external_harness';
+const KOEBRIDGE_MAX_TEXT_BYTES = 128 * 1024;
+const KOEBRIDGE_MAX_ID_BYTES = 512;
+const KOEBRIDGE_UDS_TIMEOUT_MS = 3000;
 
 const MESSAGES = {
   en: {
@@ -444,6 +456,250 @@ ${script.source}
   }
 })();
 //# sourceURL=gemini-userscript://${sourceUrl}`;
+}
+
+function koeBridgeErrorCode(err) {
+  if (!err) return 'unknown';
+  return String(err.code || err.message || err).slice(0, 120);
+}
+
+function resolveKoeBridgeSocketPath(env = process.env) {
+  const explicit = env && env.KOEBRIDGE_EVENTS_SOCK;
+  if (typeof explicit === 'string' && explicit.trim() !== '') return explicit.trim();
+  const xdg = env && env.XDG_RUNTIME_DIR;
+  if (typeof xdg === 'string' && xdg.trim() !== '') {
+    return path.join(xdg.trim(), 'koebridge', 'events.sock');
+  }
+  return null;
+}
+
+function truncateUtf8(text, maxBytes = KOEBRIDGE_MAX_TEXT_BYTES) {
+  const str = String(text ?? '');
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end).toString('utf8');
+}
+
+function buildKoeBridgeEventId(harness, sessionId, turnId) {
+  const parts = [harness, sessionId, turnId, KOEBRIDGE_EVENT_TYPE].map(field => {
+    const raw = Buffer.from(String(field), 'utf8');
+    return Buffer.concat([Buffer.from(`${raw.length}:`, 'utf8'), raw]);
+  });
+  const sum = crypto.createHash('sha256').update(Buffer.concat(parts)).digest('hex');
+  return `evt_${sum.slice(0, 16)}`;
+}
+
+function isKoeBridgeDeliveredAck(ack) {
+  const name = ack && ack.ack;
+  return name === 'accepted' || name === 'duplicate';
+}
+
+function sendKoeBridgeEventFrame({socketPath, frame, expectedEventId, timeoutMs = KOEBRIDGE_UDS_TIMEOUT_MS}) {
+  const frameBytes = Buffer.isBuffer(frame) ? frame : Buffer.from(String(frame), 'utf8');
+
+  return new Promise(resolve => {
+    let settled = false;
+    let stage = 'connect';
+    let buffer = '';
+    let timer = null;
+    let socket = null;
+
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (socket) {
+        try {
+          socket.destroy();
+        } catch {}
+      }
+      resolve(result);
+    };
+
+    timer = setTimeout(() => finish({ok: false, error: 'timeout', stage}), timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+
+    if (!socketPath) {
+      finish({ok: false, error: 'socket_path_missing', stage: 'config'});
+      return;
+    }
+
+    try {
+      socket = net.createConnection({path: socketPath});
+    } catch (err) {
+      finish({ok: false, error: 'connect_failed', stage: 'connect', detail: koeBridgeErrorCode(err)});
+      return;
+    }
+    socket.setEncoding('utf8');
+    if (typeof socket.setNoDelay === 'function') socket.setNoDelay(true);
+
+    socket.on('connect', () => {
+      stage = 'welcome';
+    });
+
+    socket.on('error', err => {
+      finish({ok: false, error: 'socket_error', stage, detail: koeBridgeErrorCode(err)});
+    });
+
+    socket.on('close', () => {
+      finish({ok: false, error: 'closed_before_ack', stage});
+    });
+
+    socket.on('data', chunk => {
+      buffer += chunk;
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+        if (line.trim() === '') continue;
+
+        if (stage === 'welcome') {
+          let welcome = null;
+          try { welcome = JSON.parse(line); } catch {}
+          if (!welcome || typeof welcome !== 'object') {
+            finish({ok: false, error: 'bad_welcome', stage});
+            return;
+          }
+          if (welcome.kind !== 'welcome') {
+            finish({ok: false, error: 'bad_welcome_kind', stage, detail: String(welcome.kind)});
+            return;
+          }
+          if (welcome.schema_version !== KOEBRIDGE_SCHEMA_VERSION) {
+            finish({ok: false, error: 'unsupported_schema_version', stage, detail: String(welcome.schema_version)});
+            return;
+          }
+          if (welcome.socket !== 'events') {
+            finish({ok: false, error: 'wrong_socket', stage, detail: String(welcome.socket)});
+            return;
+          }
+          const maxFrameBytes =
+            Number.isInteger(welcome.max_frame_bytes) && welcome.max_frame_bytes > 0 ? welcome.max_frame_bytes : 0;
+          if (!maxFrameBytes) {
+            finish({ok: false, error: 'bad_welcome_limit', stage});
+            return;
+          }
+          if (frameBytes.length > maxFrameBytes) {
+            finish({
+              ok: false,
+              error: 'frame_too_large',
+              stage,
+              detail: `${frameBytes.length}>${maxFrameBytes}`,
+            });
+            return;
+          }
+          stage = 'ack';
+          try {
+            socket.write(Buffer.concat([frameBytes, Buffer.from('\n')]));
+          } catch (err) {
+            finish({ok: false, error: 'write_failed', stage, detail: koeBridgeErrorCode(err)});
+          }
+          continue;
+        }
+
+        let ack = null;
+        try { ack = JSON.parse(line); } catch {}
+        if (!ack || typeof ack !== 'object') {
+          finish({ok: false, error: 'bad_ack', stage});
+          return;
+        }
+        if (ack.schema_version !== KOEBRIDGE_SCHEMA_VERSION) {
+          finish({ok: false, error: 'bad_ack_schema', stage, detail: String(ack.schema_version)});
+          return;
+        }
+        if (typeof ack.event_id !== 'string' || ack.event_id !== expectedEventId) {
+          finish({ok: false, error: 'ack_event_id_mismatch', stage});
+          return;
+        }
+        finish({ok: true, ack});
+      }
+    });
+  });
+}
+
+async function sendKoeBridgeReply(payload, options = {}) {
+  const env = options.env || process.env;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : KOEBRIDGE_UDS_TIMEOUT_MS;
+  if (!payload || typeof payload !== 'object') {
+    return {ok: false, delivered: false, error: 'invalid_payload', stage: 'validate'};
+  }
+  if (payload.silent === true) {
+    return {ok: true, delivered: false, ack: 'silent', queued: false, truncated: false};
+  }
+  const rawText = typeof payload.text === 'string' ? payload.text : (typeof payload.markdown === 'string' ? payload.markdown : '');
+  if (!rawText.trim()) {
+    return {ok: false, delivered: false, error: 'empty_text', stage: 'validate'};
+  }
+  const turnId = truncateUtf8(String(payload.turnId || '').trim(), KOEBRIDGE_MAX_ID_BYTES);
+  if (!turnId) {
+    return {ok: false, delivered: false, error: 'missing_turn_id', stage: 'validate'};
+  }
+  const rawSession = String(payload.sessionId || payload.conversationId || '').trim() || `local:${turnId}`;
+  const sessionId = truncateUtf8(rawSession, KOEBRIDGE_MAX_ID_BYTES);
+
+  const fullBytes = Buffer.byteLength(rawText, 'utf8');
+  const truncated = fullBytes > KOEBRIDGE_MAX_TEXT_BYTES;
+  const speechText = truncated ? truncateUtf8(rawText, KOEBRIDGE_MAX_TEXT_BYTES) : rawText;
+
+  const eventId = buildKoeBridgeEventId(KOEBRIDGE_HARNESS, sessionId, turnId);
+  const envelope = {
+    schema_version: KOEBRIDGE_SCHEMA_VERSION,
+    event_id: eventId,
+    event_type: KOEBRIDGE_EVENT_TYPE,
+    source: {
+      harness: KOEBRIDGE_HARNESS,
+      client_kind: KOEBRIDGE_CLIENT_KIND,
+      adapter_id: KOEBRIDGE_ADAPTER_ID,
+    },
+    session_id: sessionId,
+    turn_id: turnId,
+    timestamp: new Date().toISOString(),
+    origin: KOEBRIDGE_ORIGIN,
+    payload: {
+      text: speechText,
+      format: 'markdown',
+      status: 'completed',
+    },
+  };
+
+  let frameBytes;
+  try {
+    frameBytes = Buffer.from(JSON.stringify(envelope), 'utf8');
+  } catch (err) {
+    return {
+      ok: false,
+      delivered: false,
+      error: 'encode_failed',
+      stage: 'encode',
+      detail: koeBridgeErrorCode(err),
+      truncated,
+      event_id: eventId,
+    };
+  }
+
+  const socketPath = options.socketPath || resolveKoeBridgeSocketPath(env);
+  const frameRes = await sendKoeBridgeEventFrame({
+    socketPath,
+    frame: frameBytes,
+    expectedEventId: eventId,
+    timeoutMs,
+  });
+  const ackObj = frameRes.ack ?? null;
+  const delivered = frameRes.ok === true && isKoeBridgeDeliveredAck(ackObj);
+  return {
+    ok: frameRes.ok === true,
+    delivered,
+    ack: ackObj?.ack ?? null,
+    queued: ackObj?.queued === true,
+    code: ackObj?.code ?? null,
+    message: ackObj?.message ?? null,
+    error: frameRes.error ?? null,
+    stage: frameRes.stage ?? null,
+    detail: frameRes.detail ?? null,
+    truncated,
+    event_id: eventId,
+  };
 }
 
 function createUserscriptsManager(deps = {}) {
@@ -1195,6 +1451,25 @@ function createUserscriptsManager(deps = {}) {
     }
   }
 
+  let koeBridgeIpcRegistered = false;
+  function registerKoeBridgeIpc(electronMod) {
+    if (koeBridgeIpcRegistered) return;
+    const ipcMain = electronMod?.ipcMain;
+    if (!ipcMain || typeof ipcMain.handle !== 'function') return;
+    koeBridgeIpcRegistered = true;
+    ipcMain.handle('linux:koebridge-send', async (ev, payload) => {
+      const senderUrl = ev?.senderFrame?.url || (typeof ev?.sender?.getURL === 'function' ? ev.sender.getURL() : '');
+      if (!isAllowedTargetUrl(senderUrl)) {
+        return {ok: false, delivered: false, error: 'unauthorized', stage: 'auth'};
+      }
+      try {
+        return await sendKoeBridgeReply(payload, {env});
+      } catch (err) {
+        return {ok: false, delivered: false, error: koeBridgeErrorCode(err), stage: 'send'};
+      }
+    });
+  }
+
   function init(electronMod) {
     if (electronMod) cachedElectron = electronMod;
     if (initialized) return;
@@ -1202,6 +1477,7 @@ function createUserscriptsManager(deps = {}) {
     const app = electron?.app;
     if (!app || typeof app.on !== 'function') return;
     initialized = true;
+    registerKoeBridgeIpc(electron);
     app.on('web-contents-created', (_ev, wc) => {
       attachWebContents(wc);
     });
@@ -1421,4 +1697,10 @@ module.exports = {
   ...defaultManager,
   createUserscriptsManager,
   _createManagerForTests: createUserscriptsManager,
+  resolveKoeBridgeSocketPath,
+  truncateUtf8,
+  buildKoeBridgeEventId,
+  isKoeBridgeDeliveredAck,
+  sendKoeBridgeEventFrame,
+  sendKoeBridgeReply,
 };

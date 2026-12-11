@@ -143,13 +143,26 @@ function tr(key, ...args) {
 }
 
 const CSS = `
+.leading-actions-wrapper:has(> [id^="gdu-"]),
+.leading-actions-wrapper :has(> [id^="gdu-"]) {
+  flex-wrap: wrap !important;
+  align-items: center;
+  row-gap: 6px;
+  height: auto !important;
+  max-height: none !important;
+  min-width: 0;
+}
+.leading-actions-wrapper:has(> [id^="gdu-"]) > *,
+.leading-actions-wrapper :has(> [id^="gdu-"]) > * {
+  flex-shrink: 0 !important;
+}
 .gdu-auto-allow-widget {
   position: relative;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
   min-width: 0;
-  max-width: 240px;
+  max-width: min(240px, 100%);
   height: 36px;
   padding: 0;
   border: none;
