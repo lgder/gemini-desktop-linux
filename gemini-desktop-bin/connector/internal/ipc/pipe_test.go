@@ -593,3 +593,104 @@ func TestCloseDoesNotUnlinkReplacedSocket(t *testing.T) {
 		t.Fatalf("expected srv2.Close to remove its own socket, stat err=%v", err)
 	}
 }
+
+func TestParseSessionPipeEndpoint(t *testing.T) {
+	netw, addr, err := ParseSessionPipeEndpoint("tcp://127.0.0.1:18710")
+	if err != nil || netw != "tcp" || addr != "127.0.0.1:18710" {
+		t.Fatalf("unexpected tcp parse: net=%q addr=%q err=%v", netw, addr, err)
+	}
+	if _, _, err := ParseSessionPipeEndpoint("tcp://"); err == nil {
+		t.Fatal("expected error for empty tcp://")
+	}
+	if _, _, err := ParseSessionPipeEndpoint("tcp://127.0.0.1"); err == nil {
+		t.Fatal("expected error for tcp:// without port")
+	}
+	netw, addr, err = ParseSessionPipeEndpoint("/tmp/test-connector.sock")
+	if err != nil || netw != "unix" || addr != "/tmp/test-connector.sock" {
+		t.Fatalf("unexpected unix parse: net=%q addr=%q err=%v", netw, addr, err)
+	}
+}
+
+func TestTCPServerKeepAliveReconnect(t *testing.T) {
+	var helloCount int
+	var mu sync.Mutex
+	srv, err := Listen("tcp://127.0.0.1:0", Hooks{
+		OnHello: func(deviceID string) {
+			mu.Lock()
+			helloCount++
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Listen tcp: %v", err)
+	}
+	defer srv.Close()
+
+	endpoint := srv.SocketPath()
+	const prefix = "tcp://"
+	if len(endpoint) <= len(prefix) || endpoint[:len(prefix)] != prefix {
+		t.Fatalf("expected tcp:// SocketPath, got %q", endpoint)
+	}
+	addr := endpoint[len(prefix):]
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(ctx) }()
+
+	// Client 1: HELLO + BYE must NOT shut down the TCP listener.
+	c1, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial client 1: %v", err)
+	}
+	r1 := bufio.NewReader(c1)
+	if _, err := c1.Write([]byte(`{"id":"1","cmd":"HELLO","device_id":"dev-1"}` + "\n")); err != nil {
+		t.Fatalf("write HELLO 1: %v", err)
+	}
+	if _, err := r1.ReadBytes('\n'); err != nil {
+		t.Fatalf("read HELLO 1: %v", err)
+	}
+	if _, err := c1.Write([]byte(`{"id":"2","cmd":"BYE"}` + "\n")); err != nil {
+		t.Fatalf("write BYE 1: %v", err)
+	}
+	if _, err := r1.ReadBytes('\n'); err != nil {
+		t.Fatalf("read BYE 1: %v", err)
+	}
+	_ = c1.Close()
+
+	// Client 2: reconnect to the same TCP listener and send HELLO.
+	c2, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial client 2 after BYE: %v", err)
+	}
+	defer c2.Close()
+	r2 := bufio.NewReader(c2)
+	if _, err := c2.Write([]byte(`{"id":"3","cmd":"HELLO","device_id":"dev-2"}` + "\n")); err != nil {
+		t.Fatalf("write HELLO 2: %v", err)
+	}
+	line, err := r2.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read HELLO 2: %v", err)
+	}
+	var rep Reply
+	if err := json.Unmarshal(line, &rep); err != nil || !rep.OK {
+		t.Fatalf("unexpected HELLO 2 reply: %q err=%v", string(line), err)
+	}
+
+	mu.Lock()
+	got := helloCount
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("expected 2 HELLO calls across reconnect, got %d", got)
+	}
+
+	cancel()
+	select {
+	case err := <-srvDone:
+		if err != nil {
+			t.Fatalf("Serve error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("TCP server did not exit after context cancel")
+	}
+}

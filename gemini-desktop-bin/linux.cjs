@@ -42,7 +42,12 @@ function connectorSocketPath() {
   return path.join(dir, 'google-gemini-connector.sock');
 }
 
+function externalConnectorAddr() {
+  return String(process.env.GEMINI_CONNECTOR_ADDR || '').trim();
+}
+
 function connectorPath() {
+  if (externalConnectorAddr()) return null;
   const candidates = [
     path.join(__dirname, '..', 'gemini-connector'),
     path.join(__dirname, 'gemini-connector'),
@@ -1943,6 +1948,7 @@ module.exports = {
   configureUserData,
   connectorLogPath,
   connectorSocketPath,
+  externalConnectorAddr,
   connectorPath,
   autostartStatus,
   updates,

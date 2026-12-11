@@ -21,6 +21,7 @@ import (
 // Options configures the Gemini Connector daemon.
 type Options struct {
 	SessionPipe                   string
+	KeepAlive                     bool
 	ParentPID                     int
 	Env                           string
 	ServerOverride                string
@@ -379,6 +380,7 @@ func NewApp(opts Options) (*App, error) {
 				app.policyMu.Unlock()
 				return next.FileBackups, nil
 			},
+			KeepAlive:    opts.KeepAlive,
 			Logger:       logger,
 			OnHello: func(deviceID string) {
 				if strings.TrimSpace(deviceID) != "" {
@@ -499,7 +501,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.monitor.Run(runCtx)
 
 	if a.ipcServer != nil {
-		a.log.Printf("[connector] Listening on UDS %s", a.ipcServer.SocketPath())
+		a.log.Printf("[connector] Listening on %s", a.ipcServer.SocketPath())
 		err := a.ipcServer.Serve(runCtx)
 		cancel()
 		<-reconcileStop

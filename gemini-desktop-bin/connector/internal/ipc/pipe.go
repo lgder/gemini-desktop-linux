@@ -122,6 +122,7 @@ type Hooks struct {
 	OnSetMcpPolicy     func(useAntigravityMcp *bool) (useAntigravity bool, err error)
 	BackupPolicy       func() bool
 	OnSetBackupPolicy  func(fileBackups *bool) (fileBackupsOn bool, err error)
+	KeepAlive          bool
 	Logger             *log.Logger
 }
 
@@ -155,13 +156,47 @@ func isWindowsNamedPipe(s string) bool {
 		strings.HasPrefix(lower, `//./pipe/`)
 }
 
-// Server serves NDJSON commands and push events over a Unix domain socket.
+// ParseSessionPipeEndpoint resolves --session_pipe into a listener network ("unix" or "tcp") and address.
+// Values prefixed with "tcp://" (e.g. "tcp://127.0.0.1:18710") select TCP mode; all other values
+// resolve to a Linux Unix Domain Socket path via ResolveSessionPipePath.
+func ParseSessionPipeEndpoint(raw string) (network, addr string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 6 && strings.EqualFold(trimmed[:6], "tcp://") {
+		hostPort := strings.TrimSpace(trimmed[6:])
+		if hostPort == "" {
+			return "", "", errors.New("ipc: empty tcp session_pipe address")
+		}
+		_, port, splitErr := net.SplitHostPort(hostPort)
+		if splitErr != nil || strings.TrimSpace(port) == "" {
+			return "", "", fmt.Errorf("ipc: invalid tcp session_pipe %q: expected tcp://host:port", raw)
+		}
+		return "tcp", hostPort, nil
+	}
+	sockPath, err := ResolveSessionPipePath(raw)
+	if err != nil {
+		return "", "", err
+	}
+	return "unix", sockPath, nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Server serves NDJSON commands and push events over a Unix domain socket or TCP listener.
 type Server struct {
-	sockPath string
-	sockInfo os.FileInfo
-	hooks    Hooks
-	ln       net.Listener
-	log      *log.Logger
+	network   string
+	sockPath  string
+	sockInfo  os.FileInfo
+	keepAlive bool
+	hooks     Hooks
+	ln        net.Listener
+	log       *log.Logger
 
 	wmu  sync.Mutex
 	conn net.Conn
@@ -171,12 +206,38 @@ type Server struct {
 	once   sync.Once
 }
 
-// Listen creates a Server bound to the resolved UDS path with 0600 permissions.
+// Listen creates a Server bound to the resolved UDS path (with 0600 permissions) or TCP host:port.
 func Listen(rawPipe string, hooks Hooks) (*Server, error) {
-	sockPath, err := ResolveSessionPipePath(rawPipe)
+	network, addr, err := ParseSessionPipeEndpoint(rawPipe)
 	if err != nil {
 		return nil, err
 	}
+	logger := hooks.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+
+	if network == "tcp" {
+		if host, _, err := net.SplitHostPort(addr); err == nil && !isLoopbackHost(host) {
+			logger.Printf("[connector] WARNING: listening on non-loopback TCP address %q without transport auth; prefer 127.0.0.1 with SSH port forwarding.", addr)
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("ipc: listen tcp %q: %w", addr, err)
+		}
+		return &Server{
+			network:   "tcp",
+			sockPath:  "tcp://" + ln.Addr().String(),
+			keepAlive: true,
+			hooks:     hooks,
+			ln:        ln,
+			log:       logger,
+			pushCh:    make(chan any, 64),
+			done:      make(chan struct{}),
+		}, nil
+	}
+
+	sockPath := addr
 	dir := filepath.Dir(sockPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ipc: create socket dir %q: %w", dir, err)
@@ -203,22 +264,20 @@ func Listen(rawPipe string, hooks Hooks) (*Server, error) {
 		return nil, fmt.Errorf("ipc: chmod 0600 %q: %w", sockPath, err)
 	}
 	sockInfo, _ := os.Lstat(sockPath)
-	logger := hooks.Logger
-	if logger == nil {
-		logger = log.Default()
-	}
 	return &Server{
-		sockPath: sockPath,
-		sockInfo: sockInfo,
-		hooks:    hooks,
-		ln:       ln,
-		log:      logger,
-		pushCh:   make(chan any, 64),
-		done:     make(chan struct{}),
+		network:   "unix",
+		sockPath:  sockPath,
+		sockInfo:  sockInfo,
+		keepAlive: hooks.KeepAlive,
+		hooks:     hooks,
+		ln:        ln,
+		log:       logger,
+		pushCh:    make(chan any, 64),
+		done:      make(chan struct{}),
 	}, nil
 }
 
-// SocketPath returns the active Unix domain socket path.
+// SocketPath returns the active listener endpoint (UDS path or tcp://host:port).
 func (s *Server) SocketPath() string {
 	return s.sockPath
 }
@@ -252,7 +311,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
-// Close shuts down the UDS listener, active connection, and removes the socket file if still owned.
+// Close shuts down the listener, active connection, and removes the UDS socket file if still owned.
 func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
@@ -264,10 +323,12 @@ func (s *Server) Close() error {
 			s.conn = nil
 		}
 		s.wmu.Unlock()
-		if s.sockInfo == nil {
-			_ = os.Remove(s.sockPath)
-		} else if curInfo, serr := os.Lstat(s.sockPath); serr == nil && os.SameFile(s.sockInfo, curInfo) {
-			_ = os.Remove(s.sockPath)
+		if s.network == "unix" {
+			if s.sockInfo == nil {
+				_ = os.Remove(s.sockPath)
+			} else if curInfo, serr := os.Lstat(s.sockPath); serr == nil && os.SameFile(s.sockInfo, curInfo) {
+				_ = os.Remove(s.sockPath)
+			}
 		}
 	})
 	return err
@@ -374,7 +435,9 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			continue
 		}
 		if s.handleMessage(&msg) {
-			_ = s.Close()
+			if !s.keepAlive {
+				_ = s.Close()
+			}
 			return
 		}
 	}
@@ -441,7 +504,11 @@ func (s *Server) handleMessage(msg *Message) bool {
 			s.sendReply(Reply{ID: msg.ID, OK: true, SandboxAvailable: avail})
 		}
 	case "BYE":
-		s.log.Printf("[connector] Session pipe: shell sent BYE; shutting down with the app.")
+		if s.keepAlive {
+			s.log.Printf("[connector] Session pipe: shell sent BYE; keeping listener alive for next client.")
+		} else {
+			s.log.Printf("[connector] Session pipe: shell sent BYE; shutting down with the app.")
+		}
 		if msg.ID != "" {
 			s.sendReply(Reply{ID: msg.ID, OK: true})
 		}

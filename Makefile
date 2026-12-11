@@ -33,6 +33,7 @@ endif
 
 .PHONY: help all ci fmt lint lint-js lint-sh lint-py test test-app test-scripts \
 	dev check-upstream build build-arch build-deb build-rpm build-appimage \
+	build-win-bridge build-win-portable \
 	deploy deploy-dry-run bump publish publish-aur clean clean-all
 
 help: ## List all available targets
@@ -131,6 +132,34 @@ build-rpm: ## Build Fedora/RHEL package (.rpm) into dist/
 
 build-appimage: ## Build standalone AppImage into dist/
 	@ELECTRON_VERSION="$(ELECTRON_VERSION)" bash scripts/build.sh appimage
+
+WIN_REMOTE_ADDR ?= 127.0.0.1:18710
+
+build-win-bridge: ## Cross-compile Windows GeminiConnector.exe (Named Pipe <-> TCP bridge) into dist/
+	@mkdir -p dist
+	cd gemini-desktop-bin/connector
+	GOCACHE="$(CURDIR)/.tmp/cache/go-cache" \
+	GOMODCACHE="$(CURDIR)/.tmp/cache/go-mod" \
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+	go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$(CURDIR)/dist/GeminiConnector.exe" ./cmd/gemini-connector-winbridge
+	ls -lh "$(CURDIR)/dist/GeminiConnector.exe"
+
+build-win-portable: build-win-bridge ## Package portable Windows client zip with bridged GeminiConnector.exe into dist/
+	@pkgver="$$(awk -F= '/^pkgver=/{print $$2; exit}' gemini-desktop-bin/PKGBUILD)"
+	crx=".tmp/cache/srcdest/Gemini-$${pkgver}.crx3"
+	test -f "$$crx" || { echo "Missing $$crx; run 'make dev DEV_PREPARE_ONLY=1' or 'make build-arch' first." >&2; exit 1; }
+	work=".tmp/build/win-portable"
+	rm -rf "$$work"
+	mkdir -p "$$work/installer" "$$work/payload"
+	7z x -y "$$crx" "-o$$work/installer" "GeminiSetup-teamfood-$${pkgver}_uncompressed.exe" >/dev/null
+	7z x -y "$$work/installer/GeminiSetup-teamfood-$${pkgver}_uncompressed.exe" "-o$$work/payload" "app-$${pkgver}/*" >/dev/null
+	cp -f dist/GeminiConnector.exe "$$work/payload/app-$${pkgver}/GeminiConnector.exe"
+	printf '# Remote Linux gemini-connector TCP endpoint (via ssh -L)\n%s\n' "$(WIN_REMOTE_ADDR)" > "$$work/payload/app-$${pkgver}/gemini-connector-bridge.txt"
+	out="$(CURDIR)/dist/Gemini-Desktop-win-remote-$${pkgver}.zip"
+	rm -f "$$out"
+	(cd "$$work/payload" && 7z a -tzip -mx=5 "$$out" "app-$${pkgver}" >/dev/null)
+	rm -rf "$$work"
+	ls -lh "$$out"
 
 deploy-dry-run: build-arch ## Verify Arch package and preview local deployment
 	@pkg_file="$$(ls -1t dist/gemini-desktop-linux-[0-9]*.pkg.tar.zst | head -n 1)"

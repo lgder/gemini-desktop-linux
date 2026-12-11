@@ -568,6 +568,17 @@
     "fix": "function $FN() { return Boolean(require(\"./linux.cjs\").connectorPath()); }"
   },
   {
+    "id": "linux-connector-allow-external",
+    "language": "JavaScript",
+    "files": ["src/main.js"],
+    "metadata": {"expectedMatches": "1"},
+    "rule": {
+      "kind": "function_declaration",
+      "pattern": "function $FN($E, $T) { return $E === \"dev\" && $T.GEMINI_CONNECTOR_ALLOW_UNPINNED === \"1\" }"
+    },
+    "fix": "function $FN($E, $T) { return Boolean(require(\"./linux.cjs\").externalConnectorAddr()) || ($E === \"dev\" && $T.GEMINI_CONNECTOR_ALLOW_UNPINNED === \"1\") }"
+  },
+  {
     "id": "linux-connector-ipc-gf",
     "language": "JavaScript",
     "files": ["src/main.js"],

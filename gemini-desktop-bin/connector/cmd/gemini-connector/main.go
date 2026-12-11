@@ -51,7 +51,8 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		fs.SetOutput(errOut)
 	}
 
-	sessionPipe := fs.String("session_pipe", ipc.DefaultWindowsPipe, "UDS socket path (or Windows pipe name mapped to XDG runtime socket)")
+	sessionPipe := fs.String("session_pipe", ipc.DefaultWindowsPipe, "UDS socket path, tcp://host:port listener, or Windows pipe name mapped to XDG runtime socket")
+	keepAlive := fs.Bool("keep_alive", false, "Keep IPC listener alive after shell sends BYE (always enabled for tcp:// listeners)")
 	parentPID := fs.Int("parent_pid", 0, "Parent shell PID to watch; exit when parent exits")
 	envName := fs.String("env", "prod", "Target environment: prod, preprod, staging, autopush")
 	serverOverride := fs.String("server", "", "Explicit gRPC server host:port override")
@@ -119,6 +120,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 
 	return connector.Options{
 		SessionPipe:                  *sessionPipe,
+		KeepAlive:                    *keepAlive,
 		ParentPID:                    *parentPID,
 		Env:                          *envName,
 		ServerOverride:               *serverOverride,

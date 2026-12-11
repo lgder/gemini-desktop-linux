@@ -5,10 +5,12 @@ use napi::{Env, Error, Result};
 use napi_derive::napi;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::io::{AsRawFd, IntoRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 #[path = "native-a11y.rs"]
 mod a11y;
@@ -411,9 +413,47 @@ pub fn ping() -> &'static str {
     "gemini-native-linux"
 }
 
+fn open_tcp_connector_fd(addr_str: &str) -> i32 {
+    let Ok(addrs) = addr_str.to_socket_addrs() else {
+        return -1;
+    };
+    let timeout = Duration::from_secs(2);
+    for addr in addrs {
+        let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) else {
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        if stream.set_nonblocking(true).is_err() {
+            continue;
+        }
+        let raw = stream.into_raw_fd();
+        if raw <= 2 {
+            unsafe {
+                libc::close(raw);
+            }
+            return -1;
+        }
+        return raw;
+    }
+    -1
+}
+
 #[napi]
 pub fn open_current_user_named_pipe_fd(pipe_name: String, expected_pid: Option<u32>) -> i32 {
-    let sock_path = connector_socket_path(&pipe_name);
+    let env_addr = std::env::var("GEMINI_CONNECTOR_ADDR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let target = env_addr.as_deref().unwrap_or(pipe_name.as_str()).trim();
+    if target.len() >= 6 && target[..6].eq_ignore_ascii_case("tcp://") {
+        return open_tcp_connector_fd(target[6..].trim());
+    }
+
+    let sock_path = if env_addr.is_some() {
+        PathBuf::from(target)
+    } else {
+        connector_socket_path(&pipe_name)
+    };
     let Ok(stream) = UnixStream::connect(&sock_path) else {
         return -1;
     };
@@ -435,9 +475,11 @@ pub fn open_current_user_named_pipe_fd(pipe_name: String, expected_pid: Option<u
     {
         return -1;
     }
-    if let Some(pid) = expected_pid {
-        if pid == 0 || cred.pid <= 0 || cred.pid as u32 != pid {
-            return -1;
+    if env_addr.is_none() {
+        if let Some(pid) = expected_pid {
+            if pid == 0 || cred.pid <= 0 || cred.pid as u32 != pid {
+                return -1;
+            }
         }
     }
     if stream.set_nonblocking(true).is_err() {
