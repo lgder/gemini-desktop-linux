@@ -29,15 +29,25 @@ const I18N = {
     zh_TW: 'KoeBridge 開',
     en: 'KoeBridge On',
   },
+  label_always: {
+    zh_CN: 'KoeBridge 始终',
+    zh_TW: 'KoeBridge 始終',
+    en: 'KoeBridge Always',
+  },
   label_off: {
     zh_CN: 'KoeBridge 关',
     zh_TW: 'KoeBridge 關',
     en: 'KoeBridge Off',
   },
   toast_on: {
-    zh_CN: '已开启 KoeBridge 朗读',
-    zh_TW: '已開啟 KoeBridge 朗讀',
-    en: 'KoeBridge TTS enabled',
+    zh_CN: '已开启 KoeBridge 朗读（仅非聚焦）',
+    zh_TW: '已開啟 KoeBridge 朗讀（僅未聚焦）',
+    en: 'KoeBridge TTS enabled (unfocused only)',
+  },
+  toast_always: {
+    zh_CN: '已切换 KoeBridge 为始终朗读',
+    zh_TW: '已切換 KoeBridge 為始終朗讀',
+    en: 'KoeBridge TTS set to Always',
   },
   toast_off: {
     zh_CN: '已关闭 KoeBridge 朗读',
@@ -45,9 +55,14 @@ const I18N = {
     en: 'KoeBridge TTS disabled',
   },
   tooltip_on: {
-    zh_CN: 'KoeBridge 后台朗读已开启（点击关闭，窗口非聚焦时自动发送回复到本机 KoeBridge）',
-    zh_TW: 'KoeBridge 背景朗讀已開啟（點擊關閉，視窗未聚焦時自動傳送回覆至本機 KoeBridge）',
-    en: 'KoeBridge background TTS enabled (click to disable; sends completed replies when unfocused)',
+    zh_CN: 'KoeBridge 后台朗读已开启（窗口非聚焦时自动发送回复，点击切换为始终发送）',
+    zh_TW: 'KoeBridge 背景朗讀已開啟（視窗未聚焦時自動傳送回覆，點擊切換為始終傳送）',
+    en: 'KoeBridge background TTS enabled (sends when unfocused; click to switch to Always)',
+  },
+  tooltip_always: {
+    zh_CN: 'KoeBridge 始终朗读已开启（无论窗口是否聚焦，回复完成即发送，点击关闭）',
+    zh_TW: 'KoeBridge 始終朗讀已開啟（無論視窗是否聚焦，回覆完成即傳送，點擊關閉）',
+    en: 'KoeBridge TTS Always enabled (sends every completed reply; click to disable)',
   },
   tooltip_off: {
     zh_CN: 'KoeBridge 后台朗读已关闭（点击开启）',
@@ -126,6 +141,9 @@ const CSS = `
 .gdu-koebridge-widget.is-on {
   border-color: rgba(30, 164, 70, 0.42);
 }
+.gdu-koebridge-widget.is-always {
+  border-color: rgba(26, 115, 232, 0.48);
+}
 .gdu-koebridge-widget.is-off {
   opacity: 0.72;
 }
@@ -143,6 +161,10 @@ const CSS = `
 .gdu-koebridge-widget.is-on .gdu-koebridge-dot {
   background: #1ea446;
   box-shadow: 0 0 0 2px rgba(30, 164, 70, 0.22);
+}
+.gdu-koebridge-widget.is-always .gdu-koebridge-dot {
+  background: #1a73e8;
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.22);
 }
 .gdu-koebridge-widget.is-error .gdu-koebridge-dot {
   background: #d93025;
@@ -174,6 +196,13 @@ const CSS = `
     background: #81c995;
     box-shadow: 0 0 0 2px rgba(129, 201, 149, 0.22);
   }
+  .gdu-koebridge-widget.is-always {
+    border-color: rgba(138, 180, 248, 0.48);
+  }
+  .gdu-koebridge-widget.is-always .gdu-koebridge-dot {
+    background: #8ab4f8;
+    box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.22);
+  }
   .gdu-koebridge-widget.is-error .gdu-koebridge-dot {
     background: #f28b82;
     box-shadow: 0 0 0 2px rgba(242, 139, 130, 0.22);
@@ -181,8 +210,10 @@ const CSS = `
 }
 `;
 
+const MODE_ORDER = ['on', 'always', 'off'];
+
 let disposed = false;
-let enabled = true;
+let mode = 'on';
 let lastStatusText = '';
 let lastDeliveryError = false;
 let widgetBtn = null;
@@ -199,18 +230,34 @@ let lastRoutePath = '';
 const sentTurns = new Set();
 const cancelledTurns = new Set();
 
-function loadEnabled() {
+function isEnabled() {
+  return mode !== 'off';
+}
+
+function normalizeMode(raw) {
+  if (raw === '0' || raw === 'off') return 'off';
+  if (raw === 'always' || raw === '2') return 'always';
+  return 'on';
+}
+
+function serializeMode(next) {
+  if (next === 'off') return '0';
+  if (next === 'always') return 'always';
+  return '1';
+}
+
+function loadMode() {
   try {
-    return window.localStorage?.getItem(KOEBRIDGE_ENABLED_KEY) !== '0';
+    return normalizeMode(window.localStorage?.getItem(KOEBRIDGE_ENABLED_KEY));
   } catch {
-    return true;
+    return 'on';
   }
 }
 
-function saveEnabled(next) {
-  enabled = Boolean(next);
+function saveMode(next) {
+  mode = normalizeMode(next);
   try {
-    window.localStorage?.setItem(KOEBRIDGE_ENABLED_KEY, enabled ? '1' : '0');
+    window.localStorage?.setItem(KOEBRIDGE_ENABLED_KEY, serializeMode(mode));
   } catch {}
 }
 
@@ -271,13 +318,17 @@ function hasNativeBridge() {
 function updateWidgetUI() {
   if (!widgetBtn || !widgetLabel) return;
   const bridgeReady = hasNativeBridge();
-  widgetBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
-  widgetBtn.classList.toggle('is-on', enabled);
-  widgetBtn.classList.toggle('is-off', !enabled);
-  widgetBtn.classList.toggle('is-error', enabled && (lastDeliveryError || !bridgeReady));
-  widgetLabel.textContent = enabled ? tr('label_on') : tr('label_off');
+  const active = isEnabled();
+  widgetBtn.setAttribute('data-mode', mode);
+  widgetBtn.classList.toggle('is-on', mode === 'on');
+  widgetBtn.classList.toggle('is-always', mode === 'always');
+  widgetBtn.classList.toggle('is-off', mode === 'off');
+  widgetBtn.classList.toggle('is-error', active && (lastDeliveryError || !bridgeReady));
+  const labelKey = mode === 'always' ? 'label_always' : mode === 'on' ? 'label_on' : 'label_off';
+  const tooltipKey = mode === 'always' ? 'tooltip_always' : mode === 'on' ? 'tooltip_on' : 'tooltip_off';
+  widgetLabel.textContent = tr(labelKey);
 
-  const lines = [enabled ? tr('tooltip_on') : tr('tooltip_off')];
+  const lines = [tr(tooltipKey)];
   if (!bridgeReady) {
     lines.push(tr('tooltip_no_bridge'));
   } else if (lastStatusText) {
@@ -296,17 +347,20 @@ function markExistingTurnsSent() {
   }
 }
 
-function toggleEnabled() {
-  saveEnabled(!enabled);
-  if (!enabled) {
+function cycleMode() {
+  const wasOff = !isEnabled();
+  const next = MODE_ORDER[(MODE_ORDER.indexOf(mode) + 1) % MODE_ORDER.length];
+  saveMode(next);
+  if (!isEnabled()) {
     lastDeliveryError = false;
     scanTimer = clearTimer(scanTimer);
     activeTurn = null;
-  } else {
+  } else if (wasOff) {
     markExistingTurnsSent();
   }
   updateWidgetUI();
-  showToast(enabled ? tr('toast_on') : tr('toast_off'));
+  const toastKey = mode === 'always' ? 'toast_always' : mode === 'on' ? 'toast_on' : 'toast_off';
+  showToast(tr(toastKey));
 }
 
 function findInlineMountTarget() {
@@ -343,8 +397,6 @@ function ensureWidgetElement() {
   const btn = document.createElement('button');
   btn.id = WIDGET_ID;
   btn.type = 'button';
-  btn.role = 'switch';
-  btn.setAttribute('role', 'switch');
   btn.className = 'gdu-koebridge-widget';
 
   const dot = document.createElement('span');
@@ -360,7 +412,7 @@ function ensureWidgetElement() {
   btn.addEventListener('click', ev => {
     ev.preventDefault();
     ev.stopPropagation();
-    toggleEnabled();
+    cycleMode();
   });
 
   widgetBtn = btn;
@@ -502,7 +554,7 @@ function markdownOf(body) {
 }
 
 async function deliverToKoeBridge(payload) {
-  if (!enabled) return;
+  if (!isEnabled()) return;
   if (!hasNativeBridge()) {
     lastDeliveryError = true;
     lastStatusText = tr('tooltip_no_bridge');
@@ -626,13 +678,13 @@ function scanReplyCompletion() {
     sessionId: activeTurn.conversationId || `local:${turnId}`,
     turnId,
     text: markdown,
-    silent: pageVisible && hasFocus,
+    silent: mode !== 'always' && pageVisible && hasFocus,
   };
 
   sentTurns.add(turnId);
   activeTurn = null;
 
-  if (enabled) {
+  if (isEnabled()) {
     deliverToKoeBridge(payload);
   }
 }
@@ -676,11 +728,19 @@ const onPopState = () => {
 
 const onStorage = ev => {
   if (!ev || ev.key !== KOEBRIDGE_ENABLED_KEY) return;
-  enabled = ev.newValue !== '0';
+  const wasOff = !isEnabled();
+  mode = normalizeMode(ev.newValue);
+  if (!isEnabled()) {
+    lastDeliveryError = false;
+    scanTimer = clearTimer(scanTimer);
+    activeTurn = null;
+  } else if (wasOff) {
+    markExistingTurnsSent();
+  }
   updateWidgetUI();
 };
 
-enabled = loadEnabled();
+mode = loadMode();
 ensureStyle();
 ensureWidget();
 
@@ -713,7 +773,7 @@ if (typeof MutationObserver === 'function' && (document.body || document.documen
     if (!widgetBtn || !isElementConnected(widgetBtn)) {
       scheduleMount();
     }
-    if (!enabled) return;
+    if (!isEnabled()) return;
     if (sawBusyStart) {
       scanReplyCompletion();
     } else {

@@ -941,6 +941,7 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
     assert.ok(filenames.includes('quota-monitor.js'));
     assert.ok(filenames.includes('session-handoff.js'));
     assert.ok(filenames.includes('koebridge.js'));
+    assert.ok(filenames.includes('default-task-mode.js'));
 
     const messages = mgr.getState().messages;
     assert.ok(messages.btn_wrap_on && messages.btn_wrap_on.length > 0, `${locale} should define btn_wrap_on`);
@@ -966,6 +967,9 @@ test('bundled built-in scripts have valid metadata, i18n, and syntax', () => {
       }
       if (s.filename === 'koebridge.js') {
         assert.equal(s.target, 'all');
+      }
+      if (s.filename === 'default-task-mode.js') {
+        assert.equal(s.target, 'main');
       }
       const source = fs.readFileSync(path.join(realBuiltinDir, s.filename), 'utf8');
       const wrapped = userscripts.buildScriptCode({...s, source}, 'main', locale);
@@ -2207,4 +2211,201 @@ test('KoeBridge UDS transport builds deterministic event_id, truncates UTF-8 saf
   );
   assert.equal(unauth.ok, false);
   assert.equal(unauth.error, 'unauthorized');
+});
+
+test('built-in default-task-mode.js switches new chats to Task mode, supports Ctrl+Alt+O, and cleans up', async t => {
+  const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  appEmitter.getLocale = () => 'zh_CN';
+
+  const mgr = userscripts._createManagerForTests({
+    env,
+    builtinDir: realBuiltinDir,
+    electron: {app: appEmitter},
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: false, enabledBuiltins: ['default-task-mode.js']});
+
+  const wc = makeVmWebContents('https://gemini.google.com/app');
+  const {document, MiniElement, MiniText} = createMiniDomStub();
+  const h = (tag, attrs = {}, children = []) => {
+    const el = new MiniElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k === 'id') el.id = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children) {
+      el.appendChild(typeof c === 'string' ? new MiniText(c) : c);
+    }
+    return el;
+  };
+
+  let currentMode = 'chat';
+  let taskClicks = 0;
+  let newChatClicks = 0;
+  let composerFocused = 0;
+
+  const modeLabel = h('span', {class: 'label'}, ['对话']);
+  const switchBtn = h('button', {
+    'data-test-id': 'bard-mode-menu-button',
+    'aria-expanded': 'false',
+    'aria-controls': 'mode-menu-1',
+  }, [modeLabel]);
+
+  const modeMenu = h('gem-menu', {
+    id: 'mode-menu-1',
+    'data-test-id': 'gem-mode-menu',
+    'data-visible': 'false',
+  });
+  const chatItem = h('gem-menu-item', {
+    role: 'menuitemradio',
+    value: 'chat',
+    'aria-checked': 'true',
+  }, [h('span', {class: 'label'}, ['对话'])]);
+  const taskItem = h('gem-menu-item', {
+    role: 'menuitemradio',
+    value: 'task',
+    'aria-checked': 'false',
+  }, [h('span', {class: 'label'}, ['任务'])]);
+  modeMenu.appendChild(chatItem);
+  modeMenu.appendChild(taskItem);
+
+  const setMode = next => {
+    currentMode = next;
+    modeLabel.childNodes[0].nodeValue = next === 'task' ? '任务' : '对话';
+    chatItem.setAttribute('aria-checked', next === 'chat' ? 'true' : 'false');
+    taskItem.setAttribute('aria-checked', next === 'task' ? 'true' : 'false');
+  };
+
+  switchBtn.addEventListener('click', () => {
+    const nextOpen = switchBtn.getAttribute('aria-expanded') !== 'true';
+    switchBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    modeMenu.setAttribute('data-visible', nextOpen ? 'true' : 'false');
+  });
+  taskItem.addEventListener('click', () => {
+    taskClicks += 1;
+    setMode('task');
+    switchBtn.setAttribute('aria-expanded', 'false');
+    modeMenu.setAttribute('data-visible', 'false');
+  });
+
+  const locationObj = {
+    origin: 'https://gemini.google.com',
+    pathname: '/app',
+    href: 'https://gemini.google.com/app',
+    assign(nextUrl) {
+      const parsed = new URL(nextUrl, this.origin);
+      this.pathname = parsed.pathname;
+      this.href = parsed.href;
+    },
+  };
+
+  const newChatBtn = h('button', {'aria-label': '新对话'}, ['新对话']);
+  newChatBtn.addEventListener('click', () => {
+    newChatClicks += 1;
+    setMode('chat');
+    wc._window.history.pushState({}, '', '/app');
+  });
+
+  const composer = h('div', {class: 'ql-editor', role: 'textbox'});
+  composer.focus = () => { composerFocused += 1; };
+  const richTextarea = h('rich-textarea', {}, [composer]);
+
+  document.body.appendChild(newChatBtn);
+  document.body.appendChild(switchBtn);
+  document.body.appendChild(modeMenu);
+  document.body.appendChild(richTextarea);
+
+  const origPushState = (_state, _title, url) => {
+    const parsed = new URL(String(url), locationObj.origin);
+    locationObj.pathname = parsed.pathname;
+    locationObj.href = parsed.href;
+  };
+  const origReplaceState = (_state, _title, url) => {
+    const parsed = new URL(String(url), locationObj.origin);
+    locationObj.pathname = parsed.pathname;
+    locationObj.href = parsed.href;
+  };
+  const historyObj = {pushState: origPushState, replaceState: origReplaceState};
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+
+  wc._window.document = document;
+  wc._window.location = locationObj;
+  wc._window.history = historyObj;
+  wc._window.self = wc._window;
+  wc._window.top = wc._window;
+  wc._window.URL = URL;
+  wc._window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  wc._window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  wc._window.setTimeout = setTimeout;
+  wc._window.clearTimeout = clearTimeout;
+
+  const res = await mgr.injectIntoWebContents(wc);
+  assert.equal(res.ok, true);
+  assert.equal(res.injected, 1);
+  await new Promise(resolve => setTimeout(resolve, 120));
+
+  // 1. Initial /app load switches from Chat mode to Task mode
+  assert.equal(currentMode, 'task');
+  assert.equal(taskClicks, 1);
+
+  // 2. Manual switch back to Chat mode on the same /app page is NOT fought by the script
+  setMode('chat');
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(currentMode, 'chat');
+  assert.equal(taskClicks, 1);
+
+  // 3. Navigating into an existing conversation does not switch, then Ctrl+Alt+O opens a new chat in Task mode
+  wc._window.history.pushState({}, '', '/app/conv-42');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(currentMode, 'chat');
+
+  let prevented = false;
+  let stopped = false;
+  for (const fn of [...(docListeners.get('keydown') || [])]) {
+    fn({
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+      code: 'KeyO',
+      key: 'o',
+      repeat: false,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+  }
+  await new Promise(resolve => setTimeout(resolve, 150));
+
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(newChatClicks, 1);
+  assert.equal(locationObj.pathname, '/app');
+  assert.equal(currentMode, 'task');
+  assert.equal(taskClicks, 2);
+  assert.ok(composerFocused >= 1);
+
+  // 4. Cleanup restores history methods and removes listeners
+  wc._window.__geminiUserscripts.cleanupAll();
+  assert.equal(wc._window.history.pushState, origPushState);
+  assert.equal(wc._window.history.replaceState, origReplaceState);
+  assert.equal((docListeners.get('keydown') || new Set()).size, 0);
+  assert.equal((docListeners.get('click') || new Set()).size, 0);
+  assert.equal((winListeners.get('popstate') || new Set()).size, 0);
 });
