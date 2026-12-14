@@ -52,6 +52,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	}
 
 	sessionPipe := fs.String("session_pipe", ipc.DefaultWindowsPipe, "UDS socket path, tcp://host:port listener, or Windows pipe name mapped to XDG runtime socket")
+	wakeSocket := fs.String("wake_socket", "", "Optional UDS path for external session wake-up triggers (default: <session_pipe>-wake.sock for UDS, disabled for tcp://; pass 'off' to disable)")
 	keepAlive := fs.Bool("keep_alive", false, "Keep IPC listener alive after shell sends BYE (always enabled for tcp:// listeners)")
 	parentPID := fs.Int("parent_pid", 0, "Parent shell PID to watch; exit when parent exits")
 	envName := fs.String("env", "prod", "Target environment: prod, preprod, staging, autopush")
@@ -120,6 +121,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 
 	return connector.Options{
 		SessionPipe:                  *sessionPipe,
+		WakeSocket:                   *wakeSocket,
 		KeepAlive:                    *keepAlive,
 		ParentPID:                    *parentPID,
 		Env:                          *envName,

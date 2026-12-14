@@ -21,6 +21,7 @@ import (
 // Options configures the Gemini Connector daemon.
 type Options struct {
 	SessionPipe                   string
+	WakeSocket                    string
 	KeepAlive                     bool
 	ParentPID                     int
 	Env                           string
@@ -77,6 +78,7 @@ type App struct {
 	sessions   *SessionManager
 	monitor    *EnvironmentMonitor
 	ipcServer  *ipc.Server
+	wakeServer *ipc.WakeServer
 }
 
 // NewApp constructs and initializes an App according to opts.
@@ -417,6 +419,41 @@ func NewApp(opts Options) (*App, error) {
 		}
 		ipcSrv = srv
 		app.ipcServer = srv
+
+		wakePath := strings.TrimSpace(opts.WakeSocket)
+		if strings.EqualFold(wakePath, "off") || strings.EqualFold(wakePath, "none") {
+			wakePath = ""
+		} else if wakePath == "" {
+			wakePath = ipc.DefaultWakeSocketPath(opts.SessionPipe)
+		}
+		if wakePath != "" {
+			ws, werr := ipc.ListenWake(wakePath, ipc.WakeHooks{
+				Logger: logger,
+				OnWakeSession: func(key string, ttl time.Duration) (string, error) {
+					norm := app.sessions.WakeSession(nil, key, ttl)
+					if norm == "" {
+						return "", fmt.Errorf("invalid conversation key %q", key)
+					}
+					return norm, nil
+				},
+				OnStatus: func() ipc.WakeStatus {
+					desired, external, active := app.sessions.Snapshot()
+					return ipc.WakeStatus{
+						DeviceID:   app.getDeviceID(),
+						DeviceName: app.deviceName,
+						HasToken:   app.tokens.HasValidToken(),
+						Desired:    desired,
+						External:   external,
+						Active:     active,
+					}
+				},
+			})
+			if werr != nil {
+				logger.Printf("[connector] Wake socket disabled (%s): %v", wakePath, werr)
+			} else {
+				app.wakeServer = ws
+			}
+		}
 	}
 
 	return app, nil
@@ -502,11 +539,22 @@ func (a *App) Run(ctx context.Context) error {
 
 	go a.registrar.Run(runCtx)
 	go a.monitor.Run(runCtx)
+	if a.wakeServer != nil {
+		a.log.Printf("[connector] Wake control socket listening on %s", a.wakeServer.SocketPath())
+		go func() {
+			if err := a.wakeServer.Serve(runCtx); err != nil {
+				a.log.Printf("[connector] Wake control socket stopped: %v", err)
+			}
+		}()
+	}
 
 	if a.ipcServer != nil {
 		a.log.Printf("[connector] Listening on %s", a.ipcServer.SocketPath())
 		err := a.ipcServer.Serve(runCtx)
 		cancel()
+		if a.wakeServer != nil {
+			_ = a.wakeServer.Close()
+		}
 		<-reconcileStop
 		a.sessions.Wait()
 		return err

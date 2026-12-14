@@ -25,6 +25,9 @@ const (
 	defaultSessionRemoveGrace = 250 * time.Millisecond
 	noActiveSessionRetryDelay = 350 * time.Millisecond
 	maxNoActiveSessionRetries = 2
+	defaultWakeSessionTTL     = 5 * time.Minute
+	maxWakeNoActiveRetries    = 15
+	wakeNoActiveRetryDelay    = 1 * time.Second
 	maxToolBatchConcurrency   = 8
 
 	maxToolLogFieldBytes = 160
@@ -43,6 +46,7 @@ type managedSession struct {
 	done     chan struct{}
 
 	// Guarded by SessionManager.mu.
+	external       bool
 	skipEnd        bool
 	ended          bool
 	chatIDs        map[string]bool
@@ -70,6 +74,7 @@ type SessionManager struct {
 	mu            sync.Mutex
 	rootCtx       context.Context
 	desired       []string
+	extDesired    map[string]time.Time
 	active        map[string]*managedSession
 	failed        map[string]uint64
 	keyGen        map[string]uint64
@@ -138,6 +143,7 @@ func NewSessionManager(cfg SessionManagerConfig) *SessionManager {
 		noActiveRetryDelay: noActiveRetryDelay,
 		now:                nowFn,
 		log:                logger,
+		extDesired:         make(map[string]time.Time),
 		active:             make(map[string]*managedSession),
 		failed:             make(map[string]uint64),
 		keyGen:             make(map[string]uint64),
@@ -202,8 +208,10 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 		}
 		for k := range prevSet {
 			if !seen[k] {
-				delete(sm.failed, k)
-				delete(sm.keyGen, k)
+				if _, ext := sm.extDesired[k]; !ext {
+					delete(sm.failed, k)
+					delete(sm.keyGen, k)
+				}
 			}
 		}
 	}
@@ -213,6 +221,73 @@ func (sm *SessionManager) SetDesired(ctx context.Context, keys []string) {
 	if rctx != nil && rctx.Err() == nil {
 		sm.Reconcile(rctx)
 	}
+}
+
+// NormalizeSessionRoutingKey normalizes a conversation routing key (adding c_ prefix if bare ID).
+func NormalizeSessionRoutingKey(raw string) string {
+	k := strings.TrimSpace(raw)
+	if k == "" {
+		return ""
+	}
+	if strings.HasPrefix(k, "c_") {
+		return k
+	}
+	for _, r := range k {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return ""
+		}
+	}
+	return "c_" + k
+}
+
+// WakeSession registers an externally-triggered (e.g. Web UI) conversation routing key
+// so the connector opens an ExecuteRemoteTools stream even when the local Electron shell
+// does not have that conversation open.
+func (sm *SessionManager) WakeSession(ctx context.Context, rawKey string, ttl time.Duration) string {
+	key := NormalizeSessionRoutingKey(rawKey)
+	if key == "" {
+		return ""
+	}
+	if ttl <= 0 {
+		ttl = defaultWakeSessionTTL
+	}
+	now := sm.now()
+	sm.mu.Lock()
+	if ctx != nil && ctx.Err() == nil {
+		sm.rootCtx = ctx
+	}
+	sm.extDesired[key] = now.Add(ttl)
+	sm.generation++
+	sm.keyGen[key] = sm.generation
+	delete(sm.failed, key)
+	if sess, ok := sm.active[key]; ok {
+		sess.removeAfter = time.Time{}
+		sess.handoffPending = true
+	}
+	rctx := sm.rootCtx
+	sm.mu.Unlock()
+
+	sm.log.Printf("[connector] WakeSession registered %s (ttl=%s).", key, ttl)
+	if rctx != nil && rctx.Err() == nil {
+		sm.Reconcile(rctx)
+	}
+	return key
+}
+
+// Snapshot returns copies of the current shell-desired, external-wake, and active session keys.
+func (sm *SessionManager) Snapshot() (desired, external, active []string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	desired = append([]string(nil), sm.desired...)
+	for k := range sm.extDesired {
+		external = append(external, k)
+	}
+	slices.Sort(external)
+	for k := range sm.active {
+		active = append(active, k)
+	}
+	slices.Sort(active)
+	return desired, external, active
 }
 
 // ReconnectAll cancels all active ExecuteRemoteTools streams without ending their
@@ -277,9 +352,28 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 
 	sm.mu.Lock()
 	sm.rootCtx = ctx
-	desiredSet := make(map[string]bool, len(sm.desired))
+	for k, exp := range sm.extDesired {
+		if !now.Before(exp) {
+			if _, active := sm.active[k]; !active {
+				delete(sm.extDesired, k)
+			}
+		}
+	}
+	shellSet := make(map[string]bool, len(sm.desired))
+	desiredSet := make(map[string]bool, len(sm.desired)+len(sm.extDesired))
+	desiredList := make([]string, 0, len(sm.desired)+len(sm.extDesired))
 	for _, k := range sm.desired {
-		desiredSet[k] = true
+		shellSet[k] = true
+		if !desiredSet[k] {
+			desiredSet[k] = true
+			desiredList = append(desiredList, k)
+		}
+	}
+	for k := range sm.extDesired {
+		if !desiredSet[k] {
+			desiredSet[k] = true
+			desiredList = append(desiredList, k)
+		}
 	}
 
 	var endedChatIDs []string
@@ -324,9 +418,9 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 	}
 	sm.scheduleGraceLocked(now, earliestGrace)
 
-	needToken := len(sm.desired) > 0 && devID != "" && !tokenValid
+	needToken := len(desiredList) > 0 && devID != "" && !tokenValid
 	if devID != "" && tokenValid {
-		for _, key := range sm.desired {
+		for _, key := range desiredList {
 			if _, exists := sm.active[key]; exists {
 				continue
 			}
@@ -342,6 +436,7 @@ func (sm *SessionManager) Reconcile(ctx context.Context) {
 				startGen: curGen,
 				cancel:   cancel,
 				done:     make(chan struct{}),
+				external: !shellSet[key],
 			}
 			sm.active[key] = sess
 			sm.wg.Add(1)
@@ -399,7 +494,11 @@ func (sm *SessionManager) scheduleGraceLocked(now, deadline time.Time) {
 }
 
 func (sm *SessionManager) isDesiredLocked(key string) bool {
-	return slices.Contains(sm.desired, key)
+	if slices.Contains(sm.desired, key) {
+		return true
+	}
+	_, ext := sm.extDesired[key]
+	return ext
 }
 
 func (sm *SessionManager) markEndedLocked(sess *managedSession) []string {
@@ -524,24 +623,32 @@ func (sm *SessionManager) runLoop(ctx context.Context, sess *managedSession, dev
 				sm.log.Printf("[connector] Session %s completed while follow-up turn is desired; handing off to new stream.", sess.key)
 			} else {
 				sm.failed[sess.key] = sess.startGen
+				delete(sm.extDesired, sess.key)
 			}
 			sm.mu.Unlock()
 			return
 		}
 		if noActive {
 			noActiveAttempts++
-			if noActiveAttempts <= sm.noActiveRetries {
-				sm.log.Printf("[connector] Session %s server reports no active session (attempt %d/%d); retrying in %s.", sess.key, noActiveAttempts, sm.noActiveRetries, sm.noActiveRetryDelay)
+			maxRetries := sm.noActiveRetries
+			retryDelay := sm.noActiveRetryDelay
+			if sess.external && maxRetries < maxWakeNoActiveRetries {
+				maxRetries = maxWakeNoActiveRetries
+				retryDelay = wakeNoActiveRetryDelay
+			}
+			if noActiveAttempts <= maxRetries {
+				sm.log.Printf("[connector] Session %s server reports no active session (attempt %d/%d); retrying in %s.", sess.key, noActiveAttempts, maxRetries, retryDelay)
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(sm.noActiveRetryDelay):
+				case <-time.After(retryDelay):
 				}
 				continue
 			}
 			sm.log.Printf("[connector] Session %s server reports no active session; closing.", sess.key)
 			sm.mu.Lock()
 			sm.failed[sess.key] = sess.startGen
+			delete(sm.extDesired, sess.key)
 			sm.mu.Unlock()
 			return
 		}
