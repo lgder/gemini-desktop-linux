@@ -36,7 +36,7 @@
       "pattern": "function $FN($CB) { $$$BODY }",
       "has": {"pattern": "\"Initializing Named Pipe IPC client to GeminiAppLauncher\"", "stopBy": "end"}
     },
-    "fix": "function $FN($CB) { Go = $CB; Xr = !0; require(\"./linux.cjs\").start($CB, re, g); }"
+    "fix": "function $FN($CB) { Vo = $CB; Jr = !0; require(\"./linux.cjs\").start($CB, re, m); }"
   },
   {
     "id": "linux-send-helper",
@@ -60,7 +60,7 @@
       "pattern": "function $FN() { $$$BODY }",
       "has": {"pattern": "\"Cleaning up helper IPC connection\"", "stopBy": "end"}
     },
-    "fix": "function $FN() { require(\"./linux.cjs\").stop(); Xr = !1; }"
+    "fix": "function $FN() { require(\"./linux.cjs\").stop(); Jr = !1; }"
   },
   {
     "id": "linux-check-updates",
@@ -163,7 +163,7 @@
     "rule": {
       "kind": "function_declaration",
       "pattern": "function $FN() { $$$BODY }",
-      "has": {"pattern": "Array.from(fD)", "stopBy": "end"}
+      "has": {"pattern": "Array.from(ED)", "stopBy": "end"}
     },
     "fix": "function $FN() { return []; }"
   },
@@ -368,7 +368,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(ki(), xt, $HIDE); return; } if ($ARGS.includes(\"--toggle-minichat\")) { ZS({cmd: \"MINICHAT_TRIGGER\"}); return; }"
+    "fix": "if ($ARGS.includes(\"--hide\")) { $HIDE(); return; } if ($ARGS.includes(\"--toggle\")) { require(\"./linux.cjs\").toggleMainWindow(Mi(), Dt, $HIDE); return; } if ($ARGS.includes(\"--toggle-minichat\")) { sC({cmd: \"MINICHAT_TRIGGER\"}); return; }"
   },
   {
     "id": "linux-minichat-toggle-on-launch",
@@ -421,7 +421,7 @@
       "pattern": "function $FN($E, $T, $N, $O) { $$$BODY }",
       "has": {"pattern": "\"top_bar_preload.js\"", "stopBy": "end"}
     },
-    "fix": "function $FN($E, $T, $N, $O) { Hp.reset(); let s = () => qm($E, {attachedContentWc: $N}); try { let m = eS.Menu.buildFromTemplate(UX($T, s, $E, $O)); $E.setMenu?.(m); $E.setAutoHideMenuBar?.(!0); $E.setMenuBarVisibility?.(!1); } catch {} Hp.bindWindow($E); }"
+    "fix": "function $FN($E, $T, $N, $O) { qp.reset(); let s = () => Jm($E, {attachedContentWc: $N}); try { let m = aS.Menu.buildFromTemplate(r7($T, s, $E, $O)); $E.setMenu?.(m); $E.setAutoHideMenuBar?.(!0); $E.setMenuBarVisibility?.(!1); } catch {} qp.bindWindow($E); }"
   },
   {
     "id": "linux-open-settings-ipc",
@@ -431,7 +431,7 @@
     "rule": {
       "pattern": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY })"
     },
-    "fix": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY }); $F.ipcMain.on(\"linux:get-desktop-settings-label\", (ev, lang) => { try { ev.returnValue = require(\"./linux.cjs\").desktopSettingsLabel(typeof lang === \"string\" ? lang : \"\"); } catch { ev.returnValue = \"Desktop settings\"; } }); $F.ipcMain.on(\"linux:open-settings\", ev => { try { if (!U(ev, Y) || !Yr(ev)) return; A && !A.isDestroyed() && Qi(A, ci() ?? void 0); } catch {} })"
+    "fix": "$F.ipcMain.on(\"gemini:open-conversation-subscribe\", ($E, $T) => { $$$BODY }); $F.ipcMain.on(\"linux:get-desktop-settings-label\", (ev, lang) => { try { ev.returnValue = require(\"./linux.cjs\").desktopSettingsLabel(typeof lang === \"string\" ? lang : \"\"); } catch { ev.returnValue = \"Desktop settings\"; } }); $F.ipcMain.on(\"linux:open-settings\", ev => { try { if (!U(ev, X) || !Xr(ev)) return; A && !A.isDestroyed() && er(A, ci() ?? void 0); } catch {} })"
   },
   {
     "id": "linux-preload-desktop-settings-menu",
@@ -547,14 +547,14 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "[...$T !== null ? [`--env=${$T}`] : [], \"--no_pause\", `--parent_pid=${$FN.getPid()}`]",
+      "pattern": "[...$T !== null ? [`--env=${$T}`] : [], \"--no_pause\", `--parent_pid=${$FN.getPid()}`, ...$EXTRA]",
       "inside": {
         "kind": "function_declaration",
         "has": {"pattern": "\"Spawning bundled connector sidecar:\"", "stopBy": "end"},
         "stopBy": "end"
       }
     },
-    "fix": "[...$T !== null ? [`--env=${$T}`] : [], `--parent_pid=${$FN.getPid()}`, `--session_pipe=${require(\"./linux.cjs\").connectorSocketPath()}`]"
+    "fix": "[...$T !== null ? [`--env=${$T}`] : [], `--parent_pid=${$FN.getPid()}`, `--session_pipe=${require(\"./linux.cjs\").connectorSocketPath()}`, ...$EXTRA]"
   },
   {
     "id": "linux-connector-always-spawnable",
@@ -837,9 +837,9 @@
     "files": ["src/main.js"],
     "metadata": {"expectedMatches": "1"},
     "rule": {
-      "pattern": "Dw(Hf)"
+      "pattern": "zw(qf)"
     },
-    "fix": "Dw(Hf), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: Al, clearAccount: Uw, onTokenRequest: qw, isAuthenticated: () => fr !== \"\", onAuthChanged: () => F_()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: Al, clearAccount: Uw, onTokenRequest: qw, isAuthenticated: () => fr !== \"\", onAuthChanged: () => F_(), sendSandboxPolicy: p => jw({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp, file_backups: p.fileBackups})})"
+    "fix": "zw(qf), require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").initConnectorBridge({setToken: Rl, clearAccount: $w, onTokenRequest: Zw, isAuthenticated: () => hr !== \"\", onAuthChanged: () => V_()}) : require(\"./linux.cjs\").initConnectorAuth({setToken: Rl, clearAccount: $w, onTokenRequest: Zw, isAuthenticated: () => hr !== \"\", onAuthChanged: () => V_(), sendSandboxPolicy: p => eb({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: p.commandSandbox, restrict_file_tools: p.restrictFileTools, browser_tools: p.browserTools, browser_script_tools: p.browserScriptTools, use_antigravity_mcp: p.useAntigravityMcp, file_backups: p.fileBackups})})"
   },
   {
     "id": "linux-tasks-auth-fields",
@@ -882,7 +882,7 @@
         "stopBy": "end"
       }
     },
-    "fix": "if (fr === \"\") await (require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").authorizeTasks() : require(\"./linux.cjs\").authorizeTasks()); let $R = $HN($T.id), $O = $N ? $JH($T.id) : void 0, $S = $PU(), $A = await $ZU($I);"
+    "fix": "if (hr === \"\") await (require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\").authorizeTasks() : require(\"./linux.cjs\").authorizeTasks()); let $R = $HN($T.id), $O = $N ? $JH($T.id) : void 0, $S = $PU(), $A = await $ZU($I);"
   },
   {
     "id": "linux-settings-custom-messages",
@@ -905,7 +905,7 @@
     "rule": {
       "pattern": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER)"
     },
-    "fix": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER), $K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await F_(); return {...res, ...auth.connectorAuthFields()}; }), $K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await xi({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await F_(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), $K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await jw({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp, file_backups: res.fileBackups}); if (!ipcRes || ipcRes.ok === !1) h.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { h.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await F_(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), require(\"./linux-userscripts.cjs\").registerSettingsIpc($K, ev => U(ev, V))"
+    "fix": "$K.handleIpc(\"settings:open-windows-update\", $HANDLER), $K.handleIpc(\"settings:authorize-tasks\", async ev => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let auth = require(\"./linux-auth.cjs\").isNativeSignInEnabled() ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\"); let res = await auth.authorizeTasks(); await V_(); return {...res, ...auth.connectorAuthFields()}; }), $K.handleIpc(\"settings:disconnect-tasks\", async ev => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native) await Pi({summonToCursor: !1}); else require(\"./linux.cjs\").clearConnectorAuth(); await V_(); return {ok: !0, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), $K.handleIpc(\"settings:set-sandbox-policy\", async (ev, patch) => { if (!U(ev, V)) return {ok: !1, error: \"Unauthorized.\"}; let res = await require(\"./linux.cjs\").setSandboxPolicy(patch); let native = require(\"./linux-auth.cjs\").isNativeSignInEnabled(); if (native && res && res.ok !== !1) { try { let ipcRes = await eb({cmd: \"SET_SANDBOX_POLICY\", command_sandbox: res.commandSandbox, restrict_file_tools: res.restrictFileTools, browser_tools: res.browserTools, browser_script_tools: res.browserScriptTools, use_antigravity_mcp: res.useAntigravityMcp, file_backups: res.fileBackups}); if (!ipcRes || ipcRes.ok === !1) p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY did not apply cleanly:\", ipcRes?.error || \"no reply\"); } catch (err) { p.warn(\"connector_ipc\", \"SET_SANDBOX_POLICY failed:\", err?.message || err); } } await V_(); return {...res, ...(native ? require(\"./linux-auth.cjs\") : require(\"./linux.cjs\")).connectorAuthFields()}; }), require(\"./linux-userscripts.cjs\").registerSettingsIpc($K, ev => U(ev, V))"
   },
   {
     "id": "linux-settings-preload-authorize-tasks",
@@ -1181,10 +1181,10 @@
     },
     "transform": {
       "MARK_PENDING": {
-        "replace": {"source": "$R", "replace": ".*", "by": "$$B"}
+        "replace": {"source": "$R", "replace": ".*", "by": "oH"}
       }
     },
-    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(); $LS = !1; let $R = $YR(\"startup_or_refresh\"); $OS = $R; _bg || $MARK_PENDING(); let $S = Date.now(), $INFO = $FE?.getActiveAccountInfo?.() ?? $FE?.getRuntimeAuthInfo?.()?.accountInfo, $EXP = Number($INFO?.signinCookiesExpirationTimeMs), $HAD_COOKIES = $INFO?.hasSigninCookies !== !1 && Number.isFinite($EXP) && $EXP > $S, $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if ($I()) return; if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $WC = null, $WD = null, $LA = !1, $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE, $FAIL(\"cookie_exchange_failed\"), require(\"./linux-auth.cjs\").notifyCookieExchangeFailed(_bg); return } $LS = !0; let $D = $LA; $WC = null, $WD = null, $LA = !1; if (!$O0) { let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $IO(), $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { $DB($Z), $HE(), $FT(), $II($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && Pt(_u) && !ZX(_u), $F = $SE; $F && $EA(), $CU(), $FT(), _keep || $II($Z); if ((!_silent && !$F && !$HAD_COOKIES && !$MC_VIS()) || (_silent && !$MC_VIS() && nM() === \"initial\")) $MC_RELOAD(); else if ($D) $B0(); } } else { let $F = $SE; $F && $EA(), $CU(), $FT(), _silent || ($JR = !0); if ((!_silent && !$F && !$HAD_COOKIES && !$MC_VIS()) || (_silent && !$MC_VIS() && nM() === \"initial\")) $MC_RELOAD(); else if ($D) $B0(); } } }"
+    "fix": "async () => { let _bg = require(\"./linux-auth.cjs\").consumeProactiveCookieRefresh(); $LS = !1; let $R = $YR(\"startup_or_refresh\"); $OS = $R; _bg || $MARK_PENDING(); let $S = Date.now(), $INFO = $FE?.getActiveAccountInfo?.() ?? $FE?.getRuntimeAuthInfo?.()?.accountInfo, $EXP = Number($INFO?.signinCookiesExpirationTimeMs), $HAD_COOKIES = $INFO?.hasSigninCookies !== !1 && Number.isFinite($EXP) && $EXP > $S, $A = !1; for (let $L = 1; $L <= $SB; $L++) { $$$LOOP } if ($I()) return; if ($NU({trigger: $R, overlayVisible: $SE, ok: $A, stoppedOnPrecondition: !$A && $FU === $AB, lastCause: $DA, durationMs: Date.now() - $S}), !$A) { $WC = null, $WD = null, $LA = !1, $LOG.warn(\"sign_in\", \"Cookie exchange failed after retry\"), $PT = $SE, $FAIL(\"cookie_exchange_failed\"), require(\"./linux-auth.cjs\").notifyCookieExchangeFailed(_bg); return } $LS = !0; let $D = $LA; $WC = null, $WD = null, $LA = !1; if (!$O0) { let _silent = _bg && !$SE && $R === \"startup_or_refresh\"; $IO(), $UU = !1; if ($Z && !$Z.isDestroyed()) { $JR = !1; if ($SE && typeof $Z.on == \"function\") { $DB($Z), $HE(), $FT(), $II($Z); } else { let _u = typeof $Z.getURL == \"function\" ? $Z.getURL() : \"\"; let _keep = _silent && Pe(_u) && !y7(_u), $F = $SE; $F && $EA(), $CU(), $FT(), _keep || $II($Z); if ((!_silent && !$F && !$HAD_COOKIES && !$MC_VIS()) || (_silent && !$MC_VIS() && pM() === \"initial\")) $MC_RELOAD(); else if ($D) $B0(); } } else { let $F = $SE; $F && $EA(), $CU(), $FT(), _silent || ($JR = !0); if ((!_silent && !$F && !$HAD_COOKIES && !$MC_VIS()) || (_silent && !$MC_VIS() && pM() === \"initial\")) $MC_RELOAD(); else if ($D) $B0(); } } }"
   },
   {
     "id": "linux-turn-lifecycle-republish-on-start",
@@ -1245,7 +1245,7 @@
     },
     "transform": {
       "CTX_MENU": {
-        "replace": {"source": "$T", "replace": ".*", "by": "$$J"}
+        "replace": {"source": "$T", "replace": ".*", "by": "fQ"}
       }
     },
     "fix": "$T.webContents.on(\"render-process-gone\", ($E, $N) => { $ST.handleRenderProcessGone($T, $N) }), require(\"./linux.cjs\").attachMinichatContextMenu($T, params => $CTX_MENU(params, $T.webContents, () => { $T.isDestroyed() || $T.webContents.isDestroyed() || $T.webContents.reloadIgnoringCache(); }), delta => { w.activeNativeDialogCount = Math.max(0, w.activeNativeDialogCount + delta); })"
