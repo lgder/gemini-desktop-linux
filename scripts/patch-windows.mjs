@@ -243,7 +243,7 @@ packedFiles.set('src/settings/linux-settings-userscripts.js', fs.readFileSync(ui
 
 const builtins = [];
 for (const name of fs.readdirSync(builtinSrcDir).sort()) {
-  if (name.endsWith('.js') && name !== 'koebridge.js') {
+  if (name.endsWith('.js')) {
     packedFiles.set(`userscripts/${name}`, fs.readFileSync(path.join(builtinSrcDir, name)));
     builtins.push(name);
   }
@@ -273,6 +273,13 @@ patchOnce(
 );
 patchOnce(
   packedFiles,
+  'src/preload.js',
+  /([$\w]+)\.contextBridge\.exposeInMainWorld\("geminiNative",/,
+  'try{$1.contextBridge.exposeInMainWorld("geminiLinuxBridge",Object.freeze({sendKoeBridge:payload=>$1.ipcRenderer.invoke("linux:koebridge-send",payload)}))}catch{}$&',
+  'preload.js: geminiLinuxBridge'
+);
+patchOnce(
+  packedFiles,
   'src/settings/settings_preload.js',
   /(openWindowsUpdate:\(\)=>([$\w]+)\.ipcRenderer\.invoke\("settings:open-windows-update"\))/,
   '$1,getUserscripts:()=>$2.ipcRenderer.invoke("settings:get-userscripts"),setUserscriptsConfig:p=>$2.ipcRenderer.invoke("settings:set-userscripts-config",p),reloadUserscripts:()=>$2.ipcRenderer.invoke("settings:reload-userscripts"),openUserscriptsFolder:()=>$2.ipcRenderer.invoke("settings:open-userscripts-folder"),readUserscript:f=>$2.ipcRenderer.invoke("settings:read-userscript",f),openUserscriptFile:f=>$2.ipcRenderer.invoke("settings:open-userscript-file",f),deleteUserscript:f=>$2.ipcRenderer.invoke("settings:delete-userscript",f)',
@@ -290,6 +297,7 @@ const chkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-win-chk-'));
 try {
   for (const key of [
     'src/main.js',
+    'src/preload.js',
     'src/linux-userscripts.cjs',
     'src/settings/settings_preload.js',
     'src/settings/linux-settings-userscripts.js',

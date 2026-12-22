@@ -463,9 +463,35 @@ function koeBridgeErrorCode(err) {
   return String(err.code || err.message || err).slice(0, 120);
 }
 
-function resolveKoeBridgeSocketPath(env = process.env) {
+function parseKoeBridgeTarget(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let tcpCandidate = null;
+  if (/^tcp:\/\//i.test(trimmed)) {
+    tcpCandidate = trimmed.slice(6);
+  } else if (/^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/i.test(trimmed)) {
+    tcpCandidate = trimmed;
+  }
+
+  if (tcpCandidate !== null) {
+    const match = /^(?:\[([^\]]+)\]|([^:/\s]+)):(\d{1,5})$/.exec(tcpCandidate);
+    if (!match) return null;
+    const host = match[1] || match[2];
+    const port = Number(match[3]);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return {type: 'tcp', host, port};
+  }
+
+  return {type: 'uds', path: trimmed};
+}
+
+function resolveKoeBridgeSocketPath(env = process.env, options = {}) {
   const explicit = env && env.KOEBRIDGE_EVENTS_SOCK;
   if (typeof explicit === 'string' && explicit.trim() !== '') return explicit.trim();
+  const configured = options && options.configEndpoint;
+  if (typeof configured === 'string' && configured.trim() !== '') return configured.trim();
   const xdg = env && env.XDG_RUNTIME_DIR;
   if (typeof xdg === 'string' && xdg.trim() !== '') {
     return path.join(xdg.trim(), 'koebridge', 'events.sock');
@@ -521,13 +547,17 @@ function sendKoeBridgeEventFrame({socketPath, frame, expectedEventId, timeoutMs 
     timer = setTimeout(() => finish({ok: false, error: 'timeout', stage}), timeoutMs);
     if (timer && typeof timer.unref === 'function') timer.unref();
 
-    if (!socketPath) {
+    const target = parseKoeBridgeTarget(socketPath);
+    if (!target) {
       finish({ok: false, error: 'socket_path_missing', stage: 'config'});
       return;
     }
 
     try {
-      socket = net.createConnection({path: socketPath});
+      socket =
+        target.type === 'tcp'
+          ? net.createConnection({host: target.host, port: target.port})
+          : net.createConnection({path: target.path});
     } catch (err) {
       finish({ok: false, error: 'connect_failed', stage: 'connect', detail: koeBridgeErrorCode(err)});
       return;
@@ -678,7 +708,7 @@ async function sendKoeBridgeReply(payload, options = {}) {
     };
   }
 
-  const socketPath = options.socketPath || resolveKoeBridgeSocketPath(env);
+  const socketPath = options.socketPath || resolveKoeBridgeSocketPath(env, options);
   const frameRes = await sendKoeBridgeEventFrame({
     socketPath,
     frame: frameBytes,
@@ -766,6 +796,9 @@ function createUserscriptsManager(deps = {}) {
       if (typeof parsed.cdpEnabled === 'boolean') cfg.cdpEnabled = parsed.cdpEnabled;
       cfg.disabledScripts = sanitizeFilenameList(parsed.disabledScripts);
       cfg.enabledBuiltins = sanitizeFilenameList(parsed.enabledBuiltins);
+      if (typeof parsed.koebridgeEndpoint === 'string' && parsed.koebridgeEndpoint.trim() !== '') {
+        cfg.koebridgeEndpoint = parsed.koebridgeEndpoint.trim();
+      }
     }
     return cfg;
   }
@@ -1463,7 +1496,8 @@ function createUserscriptsManager(deps = {}) {
         return {ok: false, delivered: false, error: 'unauthorized', stage: 'auth'};
       }
       try {
-        return await sendKoeBridgeReply(payload, {env});
+        const cfg = loadRawConfig();
+        return await sendKoeBridgeReply(payload, {env, configEndpoint: cfg.koebridgeEndpoint});
       } catch (err) {
         return {ok: false, delivered: false, error: koeBridgeErrorCode(err), stage: 'send'};
       }
@@ -1697,6 +1731,7 @@ module.exports = {
   ...defaultManager,
   createUserscriptsManager,
   _createManagerForTests: createUserscriptsManager,
+  parseKoeBridgeTarget,
   resolveKoeBridgeSocketPath,
   truncateUtf8,
   buildKoeBridgeEventId,

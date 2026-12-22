@@ -2217,6 +2217,78 @@ test('KoeBridge UDS transport builds deterministic event_id, truncates UTF-8 saf
   assert.equal(unauth.error, 'unauthorized');
 });
 
+test('KoeBridge TCP transport supports tcp:// and loopback host:port endpoints and persists koebridgeEndpoint in config', async t => {
+  assert.deepEqual(userscripts.parseKoeBridgeTarget('tcp://127.0.0.1:18711'), {
+    type: 'tcp',
+    host: '127.0.0.1',
+    port: 18711,
+  });
+  assert.deepEqual(userscripts.parseKoeBridgeTarget('127.0.0.1:18711'), {
+    type: 'tcp',
+    host: '127.0.0.1',
+    port: 18711,
+  });
+  assert.deepEqual(userscripts.parseKoeBridgeTarget('/run/user/1000/koebridge/events.sock'), {
+    type: 'uds',
+    path: '/run/user/1000/koebridge/events.sock',
+  });
+  assert.equal(userscripts.parseKoeBridgeTarget('tcp://127.0.0.1:70000'), null);
+
+  const received = [];
+  const tcpServer = net.createServer(conn => {
+    conn.write(JSON.stringify({kind: 'welcome', schema_version: 1, socket: 'events', max_frame_bytes: 262144}) + '\n');
+    let buf = '';
+    conn.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const idx = buf.indexOf('\n');
+      if (idx < 0) return;
+      const msg = JSON.parse(buf.slice(0, idx));
+      received.push(msg);
+      conn.write(
+        JSON.stringify({
+          schema_version: 1,
+          event_id: msg.event_id,
+          ack: 'accepted',
+          queued: true,
+        }) + '\n',
+      );
+      conn.end();
+    });
+  });
+  await new Promise(resolve => tcpServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => tcpServer.close(resolve)));
+  const {port} = tcpServer.address();
+
+  const handlers = new Map();
+  const {env} = makeTempEnv(t);
+  const appEmitter = new EventEmitter();
+  const mgr = userscripts._createManagerForTests({
+    env,
+    electron: {
+      app: appEmitter,
+      ipcMain: {handle: (ch, fn) => handlers.set(ch, fn)},
+    },
+    console: {log() {}, warn() {}, error() {}},
+  });
+  mgr.saveConfig({enabled: false, autoReload: true, enabledBuiltins: ['koebridge.js'], koebridgeEndpoint: `tcp://127.0.0.1:${port}`});
+  mgr.init();
+
+  const res = await handlers.get('linux:koebridge-send')(
+    {senderFrame: {url: 'https://gemini.google.com/app'}},
+    {sessionId: 'conv-tcp', turnId: 'turn-tcp', text: 'Hello via TCP tunnel', silent: false},
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.delivered, true);
+  assert.equal(res.ack, 'accepted');
+  assert.equal(received.length, 1);
+  assert.equal(received[0].payload.text, 'Hello via TCP tunnel');
+
+  // Updating another setting preserves koebridgeEndpoint
+  mgr.applyConfigPatch({autoReload: false});
+  const savedRaw = JSON.parse(fs.readFileSync(path.join(env.XDG_CONFIG_HOME, 'gemini-desktop', 'userscripts.json'), 'utf8'));
+  assert.equal(savedRaw.koebridgeEndpoint, `tcp://127.0.0.1:${port}`);
+});
+
 test('built-in default-task-mode.js switches new chats to Task mode, supports Ctrl+Alt+O, and cleans up', async t => {
   const realBuiltinDir = path.join(__dirname, '..', 'userscripts');
   const {env} = makeTempEnv(t);
