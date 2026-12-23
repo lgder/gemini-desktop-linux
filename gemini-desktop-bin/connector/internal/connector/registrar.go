@@ -51,6 +51,9 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 	if netPolicy == proto.NetworkAccessNever {
 		caps = append(caps, proto.CapabilityNetworkNever)
 	}
+	if netPolicy == proto.NetworkAccessAlways {
+		caps = append(caps, proto.CapabilityNetworkAlwaysAllow)
+	}
 	return caps
 }
 

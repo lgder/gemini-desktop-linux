@@ -43,6 +43,12 @@ func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
 	}
 
+	capsAlways := BuildCapabilities(proto.NetworkAccessAlways, false, false, false, false, false, false)
+	wantAlways := []int32{379, 451, 467, 453, 491, 506, 524, 618}
+	if !reflect.DeepEqual(capsAlways, wantAlways) {
+		t.Fatalf("capsAlways = %v, want %v", capsAlways, wantAlways)
+	}
+
 	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false)
 	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
 	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
