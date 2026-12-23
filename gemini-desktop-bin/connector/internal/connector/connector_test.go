@@ -960,3 +960,39 @@ func TestSessionManagerAbortAccountAndWait(t *testing.T) {
 	// Clean up synthetic acct-2 entry.
 	acct2Cancel()
 }
+
+func TestEffectiveNetworkPolicy(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":"always"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := tools.NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{
+		opts:          Options{NetworkPolicy: proto.NetworkAccessAsk},
+		sandboxPolicy: store,
+	}
+	if got := app.effectiveNetworkPolicy(); got != proto.NetworkAccessAlways {
+		t.Fatalf("effectiveNetworkPolicy() = %v, want NetworkAccessAlways", got)
+	}
+	caps := BuildCapabilities(app.effectiveNetworkPolicy(), false, false, false, false, false, false)
+	found618 := false
+	for _, c := range caps {
+		if c == proto.CapabilityNetworkAlwaysAllow {
+			found618 = true
+			break
+		}
+	}
+	if !found618 {
+		t.Fatalf("expected capability 618 in %v", caps)
+	}
+
+	app.opts.NetworkPolicy = proto.NetworkAccessNever
+	app.opts.NetworkPolicyExplicit = true
+	if got := app.effectiveNetworkPolicy(); got != proto.NetworkAccessNever {
+		t.Fatalf("explicit flag must win: got %v, want NetworkAccessNever", got)
+	}
+}

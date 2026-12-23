@@ -90,9 +90,13 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		return connector.Options{}, nil, err
 	}
 	explicitToolLogFlag := false
+	explicitNetFlag := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "tool_log_detail" {
+		switch f.Name {
+		case "tool_log_detail":
 			explicitToolLogFlag = true
+		case "network_access":
+			explicitNetFlag = true
 		}
 	})
 	rawToolLogDetail := *toolLogDetail
@@ -142,6 +146,7 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		EnableBrowserScriptTools:     *enableBrowserScripts,
 		BrowserCDPURL:                *browserCDPURL,
 		NetworkPolicy:                netPol,
+		NetworkPolicyExplicit:        explicitNetFlag,
 		EnableNetworkAccessAllowChat: *allowNetForChat,
 		EnableVMCoexistence:          *vmCoexistence,
 		RegisterOnly:                 *registerOnly,

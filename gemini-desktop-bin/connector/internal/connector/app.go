@@ -42,6 +42,7 @@ type Options struct {
 	EnableBrowserScriptTools      bool
 	BrowserCDPURL                 string
 	NetworkPolicy                 proto.NetworkAccessPolicy
+	NetworkPolicyExplicit         bool
 	EnableNetworkAccessAllowChat  bool
 	EnableVMCoexistence           bool
 	RegisterOnly                  bool
@@ -198,7 +199,7 @@ func NewApp(opts Options) (*App, error) {
 		Drive:               app.drive,
 		EnableRemoteCommand: opts.EnableRemoteCommand,
 		EnablePythonTool:    opts.EnablePythonTool,
-		NetworkPolicy:       opts.NetworkPolicy,
+		NetworkPolicy:       app.effectiveNetworkPolicy(),
 		Logger:              logger,
 	})
 
@@ -619,24 +620,42 @@ func (a *App) setDeviceID(id string) {
 	}
 }
 
+func (a *App) effectiveNetworkPolicy() proto.NetworkAccessPolicy {
+	if a.opts.NetworkPolicyExplicit {
+		return a.opts.NetworkPolicy
+	}
+	if a.sandboxPolicy != nil {
+		switch a.sandboxPolicy.NetworkAccess() {
+		case "always":
+			return proto.NetworkAccessAlways
+		case "never":
+			return proto.NetworkAccessNever
+		case "ask":
+			return proto.NetworkAccessAsk
+		}
+	}
+	return a.opts.NetworkPolicy
+}
+
 func (a *App) registerDeviceOnce(ctx context.Context) error {
 	devID := a.getDeviceID()
 	if devID == "" {
 		return fmt.Errorf("cannot register device: device_id is empty")
 	}
+	netPolicy := a.effectiveNetworkPolicy()
 	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
 	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
 	browserEnabled := a.browser != nil && a.browser.ToolsEnabled()
 	browserTools := browserEnabled && a.browser.Available()
 	browserScripts := browserTools && a.browser.ScriptsEnabled()
-	caps := BuildCapabilities(a.opts.NetworkPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
+	caps := BuildCapabilities(netPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,
 		a.folders.MountedPaths(),
 		a.folders.AllowFolderSearch(),
 		a.opts.EnableRemoteCommand,
-		a.opts.NetworkPolicy,
+		netPolicy,
 		caps,
 		time.Now(),
 	)

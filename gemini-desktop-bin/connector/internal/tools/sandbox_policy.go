@@ -14,12 +14,13 @@ import (
 // opt-in built-in CDP browser automation tools, Antigravity MCP config sharing,
 // and opt-in pre-edit file backups.
 type SandboxPolicy struct {
-	CommandSandbox     bool `json:"commandSandbox"`
-	RestrictFileTools  bool `json:"restrictFileTools"`
-	BrowserTools       bool `json:"browserTools"`
-	BrowserScriptTools bool `json:"browserScriptTools"`
-	UseAntigravityMcp  bool `json:"useAntigravityMcp"`
-	FileBackups        bool `json:"fileBackups"`
+	CommandSandbox     bool   `json:"commandSandbox"`
+	RestrictFileTools  bool   `json:"restrictFileTools"`
+	BrowserTools       bool   `json:"browserTools"`
+	BrowserScriptTools bool   `json:"browserScriptTools"`
+	UseAntigravityMcp  bool   `json:"useAntigravityMcp"`
+	FileBackups        bool   `json:"fileBackups"`
+	NetworkAccess      string `json:"networkAccess,omitempty"`
 }
 
 // DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior
@@ -137,12 +138,13 @@ func (s *SandboxPolicyStore) reloadIfChangedLocked() {
 
 func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) {
 	var loaded struct {
-		CommandSandbox     *bool `json:"commandSandbox"`
-		RestrictFileTools  *bool `json:"restrictFileTools"`
-		BrowserTools       *bool `json:"browserTools"`
-		BrowserScriptTools *bool `json:"browserScriptTools"`
-		UseAntigravityMcp  *bool `json:"useAntigravityMcp"`
-		FileBackups        *bool `json:"fileBackups"`
+		CommandSandbox     *bool   `json:"commandSandbox"`
+		RestrictFileTools  *bool   `json:"restrictFileTools"`
+		BrowserTools       *bool   `json:"browserTools"`
+		BrowserScriptTools *bool   `json:"browserScriptTools"`
+		UseAntigravityMcp  *bool   `json:"useAntigravityMcp"`
+		FileBackups        *bool   `json:"fileBackups"`
+		NetworkAccess      *string `json:"networkAccess"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		// Preserve defaults/current policy if config is corrupt rather than blocking connector startup.
@@ -168,6 +170,9 @@ func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) 
 	}
 	if loaded.FileBackups != nil {
 		next.FileBackups = *loaded.FileBackups
+	}
+	if loaded.NetworkAccess != nil {
+		next.NetworkAccess = NormalizeNetworkAccess(*loaded.NetworkAccess)
 	}
 	s.policy = next
 	s.lastExists = true
@@ -234,6 +239,22 @@ func (s *SandboxPolicyStore) UseAntigravityMcp() bool {
 // FileBackupsEnabled reports whether pre-edit file backups are enabled.
 func (s *SandboxPolicyStore) FileBackupsEnabled() bool {
 	return s.Policy().FileBackups
+}
+
+// NetworkAccess returns the configured networkAccess policy ("ask", "always", "never", or "").
+func (s *SandboxPolicyStore) NetworkAccess() string {
+	return s.Policy().NetworkAccess
+}
+
+// NormalizeNetworkAccess normalizes a sandbox.json networkAccess value.
+// Unrecognized values return "".
+func NormalizeNetworkAccess(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ask", "always", "never":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
 }
 
 // UpdateFileBackups updates FileBackups, persists sandbox.json atomically, and returns

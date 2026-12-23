@@ -339,3 +339,30 @@ func TestSandboxPolicyHotReloadAndNoOverwrite(t *testing.T) {
 		t.Fatalf("persisted policy mismatch: got %+v, want %+v", rp, updated)
 	}
 }
+
+func TestSandboxPolicyNetworkAccess(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":" ALWAYS "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewSandboxPolicyStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.NetworkAccess(); got != "always" {
+		t.Fatalf("NetworkAccess() = %q, want %q", got, "always")
+	}
+
+	f := false
+	updated, err := store.Update(&f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.NetworkAccess != "always" {
+		t.Fatalf("partial Update dropped NetworkAccess: got %+v", updated)
+	}
+
+	if got := NormalizeNetworkAccess("bogus"); got != "" {
+		t.Fatalf("NormalizeNetworkAccess(bogus) = %q, want empty", got)
+	}
+}

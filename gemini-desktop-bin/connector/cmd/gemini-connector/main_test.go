@@ -33,7 +33,7 @@ func TestParseFlagsAndDefaults(t *testing.T) {
 	if opts.SessionPipe != "/run/user/1000/custom.sock" || opts.ParentPID != 1234 || opts.Env != "staging" {
 		t.Fatalf("unexpected basic opts: %#v", opts)
 	}
-	if opts.NetworkPolicy != proto.NetworkAccessNever || !opts.EnableNetworkAccessAllowChat || !opts.EnableVMCoexistence {
+	if opts.NetworkPolicy != proto.NetworkAccessNever || !opts.NetworkPolicyExplicit || !opts.EnableNetworkAccessAllowChat || !opts.EnableVMCoexistence {
 		t.Fatalf("unexpected policy/capability opts: %#v", opts)
 	}
 	if opts.ToolLogDetail != "off" {
