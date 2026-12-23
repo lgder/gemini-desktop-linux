@@ -74,6 +74,8 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	browserCDPURL := fs.String("browser_cdp_url", "", "Explicit Chrome/Cromite CDP HTTP or WebSocket URL override (default: auto-discover 9222/9223)")
 	networkAccess := fs.String("network_access", "ask", "Command network access policy: ask, always, or never")
 	allowNetForChat := fs.Bool("enable_network_access_allow_for_chat", false, "Advertise per-chat network access capability (567)")
+	enableYoloMode := fs.Bool("enable_yolo_mode", false, "Advertise YOLO mode capability (457)")
+	osTypeFlag := fs.String("os_type", "", "Desktop OS type to advertise in RegisterDevice: unspecified, macos, or windows")
 	vmCoexistence := fs.Bool("enable_vm_coexistence", false, "Advertise VM coexistence capability (559)")
 	registerOnly := fs.Bool("register_only", false, "Register device once and exit")
 	toolLogDetail := fs.String("tool_log_detail", "off", "Tool call logging detail: off, names, or full")
@@ -89,14 +91,27 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	if err != nil {
 		return connector.Options{}, nil, err
 	}
+	osType, err := parseOsType(*osTypeFlag)
+	if err != nil {
+		return connector.Options{}, nil, err
+	}
 	explicitToolLogFlag := false
 	explicitNetFlag := false
+	explicitAllowNetChatFlag := false
+	explicitYoloFlag := false
+	explicitOsTypeFlag := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "tool_log_detail":
 			explicitToolLogFlag = true
 		case "network_access":
 			explicitNetFlag = true
+		case "enable_network_access_allow_for_chat":
+			explicitAllowNetChatFlag = true
+		case "enable_yolo_mode":
+			explicitYoloFlag = true
+		case "os_type":
+			explicitOsTypeFlag = true
 		}
 	})
 	rawToolLogDetail := *toolLogDetail
@@ -145,10 +160,15 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		EnableBrowserTools:           *enableBrowser,
 		EnableBrowserScriptTools:     *enableBrowserScripts,
 		BrowserCDPURL:                *browserCDPURL,
-		NetworkPolicy:                netPol,
-		NetworkPolicyExplicit:        explicitNetFlag,
-		EnableNetworkAccessAllowChat: *allowNetForChat,
-		EnableVMCoexistence:          *vmCoexistence,
+		NetworkPolicy:                        netPol,
+		NetworkPolicyExplicit:                explicitNetFlag,
+		EnableNetworkAccessAllowChat:         *allowNetForChat,
+		EnableNetworkAccessAllowChatExplicit: explicitAllowNetChatFlag,
+		EnableYoloMode:                       *enableYoloMode,
+		EnableYoloModeExplicit:               explicitYoloFlag,
+		OsType:                               osType,
+		OsTypeExplicit:                       explicitOsTypeFlag,
+		EnableVMCoexistence:                  *vmCoexistence,
 		RegisterOnly:                 *registerOnly,
 		ToolLogDetail:                logDetail,
 		Logger:                       logger,
@@ -197,6 +217,19 @@ func parseNetworkPolicy(raw string) (proto.NetworkAccessPolicy, error) {
 		return proto.NetworkAccessNever, nil
 	default:
 		return 0, fmt.Errorf("invalid --network_access=%q (expected ask, always, or never)", raw)
+	}
+}
+
+func parseOsType(raw string) (proto.DesktopOSType, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "unspecified":
+		return proto.DesktopOSTypeUnspecified, nil
+	case "macos", "darwin", "mac":
+		return proto.DesktopOSTypeMacOS, nil
+	case "windows", "win":
+		return proto.DesktopOSTypeWindows, nil
+	default:
+		return proto.DesktopOSTypeUnspecified, fmt.Errorf("invalid --os_type=%q (expected unspecified, macos, or windows)", raw)
 	}
 }
 

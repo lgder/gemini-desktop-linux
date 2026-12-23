@@ -20,7 +20,7 @@ const (
 )
 
 // BuildCapabilities returns the exact ClientCapability numbers for the active flags.
-func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist, fullFSAccess, pythonTool, browserTools, browserScriptTools bool) []int32 {
+func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoexist, fullFSAccess, pythonTool, browserTools, browserScriptTools, yoloMode bool) []int32 {
 	caps := []int32{
 		proto.CapabilityCoreA,
 		proto.CapabilityCoreB,
@@ -42,7 +42,7 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 			caps = append(caps, proto.CapabilityBrowserScriptTools)
 		}
 	}
-	if allowPerChat {
+	if allowPerChat || netPolicy == proto.NetworkAccessAlways {
 		caps = append(caps, proto.CapabilityNetworkPerChat)
 	}
 	if vmCoexist {
@@ -54,10 +54,13 @@ func BuildCapabilities(netPolicy proto.NetworkAccessPolicy, allowPerChat, vmCoex
 	if netPolicy == proto.NetworkAccessAlways {
 		caps = append(caps, proto.CapabilityNetworkAlwaysAllow)
 	}
+	if yoloMode {
+		caps = append(caps, proto.CapabilityYoloMode)
+	}
 	return caps
 }
 
-// BuildRegisterDeviceRequest builds a RegisterDeviceRequest aligned 1:1 with 1.25.1.
+// BuildRegisterDeviceRequest builds a RegisterDeviceRequest aligned 1:1 with 1.25.1+.
 func BuildRegisterDeviceRequest(
 	deviceID string,
 	deviceName string,
@@ -65,6 +68,7 @@ func BuildRegisterDeviceRequest(
 	allowFolderSearch bool,
 	enableRemoteCommand bool,
 	netPolicy proto.NetworkAccessPolicy,
+	osType proto.DesktopOSType,
 	capabilities []int32,
 	now time.Time,
 ) *proto.RegisterDeviceRequest {
@@ -90,6 +94,7 @@ func BuildRegisterDeviceRequest(
 				FindFoldersConsented: allowFolderSearch,
 				NetworkAccessPolicy:  netPolicy,
 			},
+			OsType: osType,
 		},
 	}
 }

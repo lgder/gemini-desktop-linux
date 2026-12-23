@@ -342,7 +342,7 @@ func TestSandboxPolicyHotReloadAndNoOverwrite(t *testing.T) {
 
 func TestSandboxPolicyNetworkAccess(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":" ALWAYS "}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":" ALWAYS ","networkAllowForChat":true,"yoloMode":true,"osType":" MacOS "}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store, err := NewSandboxPolicyStore(cfgPath)
@@ -352,17 +352,23 @@ func TestSandboxPolicyNetworkAccess(t *testing.T) {
 	if got := store.NetworkAccess(); got != "always" {
 		t.Fatalf("NetworkAccess() = %q, want %q", got, "always")
 	}
+	if !store.NetworkAllowForChat() || !store.YoloMode() || store.OsType() != "macos" {
+		t.Fatalf("unexpected extended policy fields: %+v", store.Policy())
+	}
 
 	f := false
 	updated, err := store.Update(&f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.NetworkAccess != "always" {
-		t.Fatalf("partial Update dropped NetworkAccess: got %+v", updated)
+	if updated.NetworkAccess != "always" || !updated.NetworkAllowForChat || !updated.YoloMode || updated.OsType != "macos" {
+		t.Fatalf("partial Update dropped extended fields: got %+v", updated)
 	}
 
 	if got := NormalizeNetworkAccess("bogus"); got != "" {
 		t.Fatalf("NormalizeNetworkAccess(bogus) = %q, want empty", got)
+	}
+	if got := NormalizeOsType("bogus"); got != "" {
+		t.Fatalf("NormalizeOsType(bogus) = %q, want empty", got)
 	}
 }

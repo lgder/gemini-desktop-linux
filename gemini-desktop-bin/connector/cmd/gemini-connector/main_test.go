@@ -18,6 +18,8 @@ func TestParseFlagsAndDefaults(t *testing.T) {
 		"--state_dir=" + t.TempDir(),
 		"--network_access=never",
 		"--enable_network_access_allow_for_chat=true",
+		"--enable_yolo_mode=true",
+		"--os_type=macos",
 		"--enable_vm_coexistence=true",
 		"--dev_sign_in=loopback",
 		"--no_pause",
@@ -33,7 +35,7 @@ func TestParseFlagsAndDefaults(t *testing.T) {
 	if opts.SessionPipe != "/run/user/1000/custom.sock" || opts.ParentPID != 1234 || opts.Env != "staging" {
 		t.Fatalf("unexpected basic opts: %#v", opts)
 	}
-	if opts.NetworkPolicy != proto.NetworkAccessNever || !opts.NetworkPolicyExplicit || !opts.EnableNetworkAccessAllowChat || !opts.EnableVMCoexistence {
+	if opts.NetworkPolicy != proto.NetworkAccessNever || !opts.NetworkPolicyExplicit || !opts.EnableNetworkAccessAllowChat || !opts.EnableNetworkAccessAllowChatExplicit || !opts.EnableYoloMode || !opts.EnableYoloModeExplicit || opts.OsType != proto.DesktopOSTypeMacOS || !opts.OsTypeExplicit || !opts.EnableVMCoexistence {
 		t.Fatalf("unexpected policy/capability opts: %#v", opts)
 	}
 	if opts.ToolLogDetail != "off" {

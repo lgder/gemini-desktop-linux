@@ -14,13 +14,16 @@ import (
 // opt-in built-in CDP browser automation tools, Antigravity MCP config sharing,
 // and opt-in pre-edit file backups.
 type SandboxPolicy struct {
-	CommandSandbox     bool   `json:"commandSandbox"`
-	RestrictFileTools  bool   `json:"restrictFileTools"`
-	BrowserTools       bool   `json:"browserTools"`
-	BrowserScriptTools bool   `json:"browserScriptTools"`
-	UseAntigravityMcp  bool   `json:"useAntigravityMcp"`
-	FileBackups        bool   `json:"fileBackups"`
-	NetworkAccess      string `json:"networkAccess,omitempty"`
+	CommandSandbox      bool   `json:"commandSandbox"`
+	RestrictFileTools   bool   `json:"restrictFileTools"`
+	BrowserTools        bool   `json:"browserTools"`
+	BrowserScriptTools  bool   `json:"browserScriptTools"`
+	UseAntigravityMcp   bool   `json:"useAntigravityMcp"`
+	FileBackups         bool   `json:"fileBackups"`
+	NetworkAccess       string `json:"networkAccess,omitempty"`
+	NetworkAllowForChat bool   `json:"networkAllowForChat,omitempty"`
+	YoloMode            bool   `json:"yoloMode,omitempty"`
+	OsType              string `json:"osType,omitempty"`
 }
 
 // DefaultSandboxPolicy returns the default policy matching upstream Windows 1.24.6 behavior
@@ -138,13 +141,16 @@ func (s *SandboxPolicyStore) reloadIfChangedLocked() {
 
 func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) {
 	var loaded struct {
-		CommandSandbox     *bool   `json:"commandSandbox"`
-		RestrictFileTools  *bool   `json:"restrictFileTools"`
-		BrowserTools       *bool   `json:"browserTools"`
-		BrowserScriptTools *bool   `json:"browserScriptTools"`
-		UseAntigravityMcp  *bool   `json:"useAntigravityMcp"`
-		FileBackups        *bool   `json:"fileBackups"`
-		NetworkAccess      *string `json:"networkAccess"`
+		CommandSandbox      *bool   `json:"commandSandbox"`
+		RestrictFileTools   *bool   `json:"restrictFileTools"`
+		BrowserTools        *bool   `json:"browserTools"`
+		BrowserScriptTools  *bool   `json:"browserScriptTools"`
+		UseAntigravityMcp   *bool   `json:"useAntigravityMcp"`
+		FileBackups         *bool   `json:"fileBackups"`
+		NetworkAccess       *string `json:"networkAccess"`
+		NetworkAllowForChat *bool   `json:"networkAllowForChat"`
+		YoloMode            *bool   `json:"yoloMode"`
+		OsType              *string `json:"osType"`
 	}
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		// Preserve defaults/current policy if config is corrupt rather than blocking connector startup.
@@ -173,6 +179,15 @@ func (s *SandboxPolicyStore) applyFileBytesLocked(raw []byte, info os.FileInfo) 
 	}
 	if loaded.NetworkAccess != nil {
 		next.NetworkAccess = NormalizeNetworkAccess(*loaded.NetworkAccess)
+	}
+	if loaded.NetworkAllowForChat != nil {
+		next.NetworkAllowForChat = *loaded.NetworkAllowForChat
+	}
+	if loaded.YoloMode != nil {
+		next.YoloMode = *loaded.YoloMode
+	}
+	if loaded.OsType != nil {
+		next.OsType = NormalizeOsType(*loaded.OsType)
 	}
 	s.policy = next
 	s.lastExists = true
@@ -246,12 +261,39 @@ func (s *SandboxPolicyStore) NetworkAccess() string {
 	return s.Policy().NetworkAccess
 }
 
+// NetworkAllowForChat returns whether capability 567 (allow network for chat) is configured.
+func (s *SandboxPolicyStore) NetworkAllowForChat() bool {
+	return s.Policy().NetworkAllowForChat
+}
+
+// YoloMode returns whether capability 457 (CAPABILITY_JANUS_YOLO_MODE) is configured.
+func (s *SandboxPolicyStore) YoloMode() bool {
+	return s.Policy().YoloMode
+}
+
+// OsType returns the configured desktop OS type override ("macos", "windows", or "").
+func (s *SandboxPolicyStore) OsType() string {
+	return s.Policy().OsType
+}
+
 // NormalizeNetworkAccess normalizes a sandbox.json networkAccess value.
 // Unrecognized values return "".
 func NormalizeNetworkAccess(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "ask", "always", "never":
 		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+// NormalizeOsType normalizes a sandbox.json osType value ("macos", "windows", or "").
+func NormalizeOsType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "macos", "darwin", "mac":
+		return "macos"
+	case "windows", "win":
+		return "windows"
 	default:
 		return ""
 	}

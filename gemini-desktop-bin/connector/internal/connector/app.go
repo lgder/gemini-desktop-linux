@@ -41,10 +41,15 @@ type Options struct {
 	EnableBrowserTools            bool
 	EnableBrowserScriptTools      bool
 	BrowserCDPURL                 string
-	NetworkPolicy                 proto.NetworkAccessPolicy
-	NetworkPolicyExplicit         bool
-	EnableNetworkAccessAllowChat  bool
-	EnableVMCoexistence           bool
+	NetworkPolicy                      proto.NetworkAccessPolicy
+	NetworkPolicyExplicit              bool
+	EnableNetworkAccessAllowChat       bool
+	EnableNetworkAccessAllowChatExplicit bool
+	EnableYoloMode                     bool
+	EnableYoloModeExplicit             bool
+	OsType                             proto.DesktopOSType
+	OsTypeExplicit                     bool
+	EnableVMCoexistence                bool
 	RegisterOnly                  bool
 	ToolLogDetail                 string
 	Logger                        *log.Logger
@@ -637,18 +642,57 @@ func (a *App) effectiveNetworkPolicy() proto.NetworkAccessPolicy {
 	return a.opts.NetworkPolicy
 }
 
+func (a *App) effectiveAllowNetworkForChat() bool {
+	if a.opts.EnableNetworkAccessAllowChatExplicit {
+		return a.opts.EnableNetworkAccessAllowChat
+	}
+	if a.sandboxPolicy != nil && a.sandboxPolicy.NetworkAllowForChat() {
+		return true
+	}
+	return a.opts.EnableNetworkAccessAllowChat
+}
+
+func (a *App) effectiveYoloMode() bool {
+	if a.opts.EnableYoloModeExplicit {
+		return a.opts.EnableYoloMode
+	}
+	if a.sandboxPolicy != nil && a.sandboxPolicy.YoloMode() {
+		return true
+	}
+	return a.opts.EnableYoloMode
+}
+
+func (a *App) effectiveOsType() proto.DesktopOSType {
+	if a.opts.OsTypeExplicit {
+		return a.opts.OsType
+	}
+	if a.sandboxPolicy != nil {
+		switch a.sandboxPolicy.OsType() {
+		case "macos":
+			return proto.DesktopOSTypeMacOS
+		case "windows":
+			return proto.DesktopOSTypeWindows
+		}
+	}
+	return a.opts.OsType
+}
+
 func (a *App) registerDeviceOnce(ctx context.Context) error {
 	devID := a.getDeviceID()
 	if devID == "" {
 		return fmt.Errorf("cannot register device: device_id is empty")
 	}
 	netPolicy := a.effectiveNetworkPolicy()
+	allowPerChat := a.effectiveAllowNetworkForChat()
+	yoloMode := a.effectiveYoloMode()
+	osType := a.effectiveOsType()
 	fullFS := a.sandboxPolicy != nil && !a.sandboxPolicy.RestrictFileTools()
 	pythonTool := a.opts.EnableRemoteCommand && a.opts.EnablePythonTool && tools.PythonAvailable()
 	browserEnabled := a.browser != nil && a.browser.ToolsEnabled()
 	browserTools := browserEnabled && a.browser.Available()
 	browserScripts := browserTools && a.browser.ScriptsEnabled()
-	caps := BuildCapabilities(netPolicy, a.opts.EnableNetworkAccessAllowChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts)
+	caps := BuildCapabilities(netPolicy, allowPerChat, a.opts.EnableVMCoexistence, fullFS, pythonTool, browserTools, browserScripts, yoloMode)
+	a.log.Printf("[connector] RegisterDevice payload: net_policy=%d os_type=%d caps=%v", netPolicy, osType, caps)
 	req := BuildRegisterDeviceRequest(
 		devID,
 		a.deviceName,
@@ -656,6 +700,7 @@ func (a *App) registerDeviceOnce(ctx context.Context) error {
 		a.folders.AllowFolderSearch(),
 		a.opts.EnableRemoteCommand,
 		netPolicy,
+		osType,
 		caps,
 		time.Now(),
 	)

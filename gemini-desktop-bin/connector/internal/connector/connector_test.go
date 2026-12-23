@@ -31,54 +31,63 @@ import (
 )
 
 func TestBuildCapabilitiesAndRegisterRequest(t *testing.T) {
-	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false, false, false)
+	capsAsk := BuildCapabilities(proto.NetworkAccessAsk, true, true, false, false, false, false, false)
 	wantAsk := []int32{379, 451, 467, 453, 491, 506, 524, 567, 559}
 	if !reflect.DeepEqual(capsAsk, wantAsk) {
 		t.Fatalf("capsAsk = %v, want %v", capsAsk, wantAsk)
 	}
 
-	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false, false, false)
+	capsNever := BuildCapabilities(proto.NetworkAccessNever, false, false, false, false, false, false, false)
 	wantNever := []int32{379, 451, 467, 453, 491, 506, 524, 503}
 	if !reflect.DeepEqual(capsNever, wantNever) {
 		t.Fatalf("capsNever = %v, want %v", capsNever, wantNever)
 	}
 
-	capsAlways := BuildCapabilities(proto.NetworkAccessAlways, false, false, false, false, false, false)
-	wantAlways := []int32{379, 451, 467, 453, 491, 506, 524, 618}
+	capsAlways := BuildCapabilities(proto.NetworkAccessAlways, false, false, false, false, false, false, false)
+	wantAlways := []int32{379, 451, 467, 453, 491, 506, 524, 567, 618}
 	if !reflect.DeepEqual(capsAlways, wantAlways) {
 		t.Fatalf("capsAlways = %v, want %v", capsAlways, wantAlways)
 	}
 
-	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false)
+	capsYolo := BuildCapabilities(proto.NetworkAccessAlways, false, false, false, false, false, false, true)
+	wantYolo := []int32{379, 451, 467, 453, 491, 506, 524, 567, 618, 457}
+	if !reflect.DeepEqual(capsYolo, wantYolo) {
+		t.Fatalf("capsYolo = %v, want %v", capsYolo, wantYolo)
+	}
+
+	capsFullFS := BuildCapabilities(proto.NetworkAccessAsk, false, false, true, false, false, false, false)
 	wantFullFS := []int32{379, 451, 467, 453, 491, 506, 524, 497}
 	if !reflect.DeepEqual(capsFullFS, wantFullFS) {
 		t.Fatalf("capsFullFS = %v, want %v", capsFullFS, wantFullFS)
 	}
 
-	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true, false, false)
+	capsPython := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, true, false, false, false)
 	wantPython := []int32{379, 451, 467, 453, 491, 506, 524, 471}
 	if !reflect.DeepEqual(capsPython, wantPython) {
 		t.Fatalf("capsPython = %v, want %v", capsPython, wantPython)
 	}
 
-	capsBrowserNoScript := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, false)
+	capsBrowserNoScript := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, false, false)
 	wantBrowserNoScript := []int32{379, 451, 467, 453, 491, 506, 524, 569}
 	if !reflect.DeepEqual(capsBrowserNoScript, wantBrowserNoScript) {
 		t.Fatalf("capsBrowserNoScript = %v, want %v", capsBrowserNoScript, wantBrowserNoScript)
 	}
 
-	capsBrowserAll := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, true)
+	capsBrowserAll := BuildCapabilities(proto.NetworkAccessAsk, false, false, false, false, true, true, false)
 	wantBrowserAll := []int32{379, 451, 467, 453, 491, 506, 524, 569, 570}
 	if !reflect.DeepEqual(capsBrowserAll, wantBrowserAll) {
 		t.Fatalf("capsBrowserAll = %v, want %v", capsBrowserAll, wantBrowserAll)
 	}
 
-	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, capsAsk, time.Unix(1770000000, 0))
+	req := BuildRegisterDeviceRequest("dev-1", "box", []string{"/w1"}, true, true, proto.NetworkAccessAlways, proto.DesktopOSTypeMacOS, capsAsk, time.Unix(1770000000, 0))
 	if req.DeviceInfo.AppVersion != "1.8.0" || req.FCMToken != "dev-1" {
 		t.Fatalf("unexpected RegisterDeviceRequest header fields: %#v", req)
 	}
 	if req.TargetSurface != proto.TargetSurfaceUnspecified {
 		t.Fatalf("TargetSurface should remain unset, got %v", req.TargetSurface)
+	}
+	if req.DesktopDeviceInfo.OsType != proto.DesktopOSTypeMacOS {
+		t.Fatalf("OsType = %v, want DesktopOSTypeMacOS", req.DesktopDeviceInfo.OsType)
 	}
 	if len(req.DesktopDeviceInfo.ConnectedFolders) != 1 || req.DesktopDeviceInfo.ConnectedFolders[0].Name != "/w1" {
 		t.Fatalf("unexpected connected folders: %#v", req.DesktopDeviceInfo.ConnectedFolders)
@@ -963,7 +972,7 @@ func TestSessionManagerAbortAccountAndWait(t *testing.T) {
 
 func TestEffectiveNetworkPolicy(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":"always"}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"networkAccess":"always","yoloMode":true,"osType":"macos"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store, err := tools.NewSandboxPolicyStore(cfgPath)
@@ -978,21 +987,31 @@ func TestEffectiveNetworkPolicy(t *testing.T) {
 	if got := app.effectiveNetworkPolicy(); got != proto.NetworkAccessAlways {
 		t.Fatalf("effectiveNetworkPolicy() = %v, want NetworkAccessAlways", got)
 	}
-	caps := BuildCapabilities(app.effectiveNetworkPolicy(), false, false, false, false, false, false)
-	found618 := false
-	for _, c := range caps {
-		if c == proto.CapabilityNetworkAlwaysAllow {
-			found618 = true
-			break
-		}
+	if got := app.effectiveOsType(); got != proto.DesktopOSTypeMacOS {
+		t.Fatalf("effectiveOsType() = %v, want DesktopOSTypeMacOS", got)
 	}
-	if !found618 {
-		t.Fatalf("expected capability 618 in %v", caps)
+	if !app.effectiveYoloMode() {
+		t.Fatal("effectiveYoloMode() = false, want true")
+	}
+	caps := BuildCapabilities(app.effectiveNetworkPolicy(), app.effectiveAllowNetworkForChat(), false, false, false, false, false, app.effectiveYoloMode())
+	have := map[int32]bool{}
+	for _, c := range caps {
+		have[c] = true
+	}
+	for _, want := range []int32{proto.CapabilityNetworkPerChat, proto.CapabilityNetworkAlwaysAllow, proto.CapabilityYoloMode} {
+		if !have[want] {
+			t.Fatalf("expected capability %d in %v", want, caps)
+		}
 	}
 
 	app.opts.NetworkPolicy = proto.NetworkAccessNever
 	app.opts.NetworkPolicyExplicit = true
 	if got := app.effectiveNetworkPolicy(); got != proto.NetworkAccessNever {
 		t.Fatalf("explicit flag must win: got %v, want NetworkAccessNever", got)
+	}
+	app.opts.OsType = proto.DesktopOSTypeWindows
+	app.opts.OsTypeExplicit = true
+	if got := app.effectiveOsType(); got != proto.DesktopOSTypeWindows {
+		t.Fatalf("explicit osType flag must win: got %v, want DesktopOSTypeWindows", got)
 	}
 }
