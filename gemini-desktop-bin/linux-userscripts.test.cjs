@@ -2235,6 +2235,7 @@ test('KoeBridge TCP transport supports tcp:// and loopback host:port endpoints a
   assert.equal(userscripts.parseKoeBridgeTarget('tcp://127.0.0.1:70000'), null);
 
   const received = [];
+  let overrideAck = {};
   const tcpServer = net.createServer(conn => {
     conn.write(JSON.stringify({kind: 'welcome', schema_version: 1, socket: 'events', max_frame_bytes: 262144}) + '\n');
     let buf = '';
@@ -2250,6 +2251,7 @@ test('KoeBridge TCP transport supports tcp:// and loopback host:port endpoints a
           event_id: msg.event_id,
           ack: 'accepted',
           queued: true,
+          ...overrideAck,
         }) + '\n',
       );
       conn.end();
@@ -2282,6 +2284,24 @@ test('KoeBridge TCP transport supports tcp:// and loopback host:port endpoints a
   assert.equal(res.ack, 'accepted');
   assert.equal(received.length, 1);
   assert.equal(received[0].payload.text, 'Hello via TCP tunnel');
+
+  // An anonymous NACK is a transport failure, never evidence that the event was accepted.
+  for (const [override, error, detail] of [
+    [{ack: 'rejected', queued: false, event_id: '', code: 'server_error'}, 'uncorrelated_rejection', 'server_error'],
+    [{ack: 'rejected', queued: false, event_id: '', code: 'unstructured text'}, 'uncorrelated_rejection', null],
+    [{ack: 'accepted', event_id: ''}, 'ack_event_id_mismatch', null],
+    [{ack: 'duplicate', queued: false, event_id: ''}, 'ack_event_id_mismatch', null],
+    [{ack: 'rejected', queued: false, event_id: 'another-event', code: 'server_error'}, 'ack_event_id_mismatch', null],
+  ]) {
+    overrideAck = override;
+    const failure = await handlers.get('linux:koebridge-send')(
+      {senderFrame: {url: 'https://gemini.google.com/app'}}, {sessionId: 'c', turnId: 't', text: 'fixture'},
+    );
+    assert.equal(failure.ok, false);
+    assert.equal(failure.delivered, false);
+    assert.equal(failure.error, error);
+    assert.equal(failure.detail, detail);
+  }
 
   // Updating another setting preserves koebridgeEndpoint
   mgr.applyConfigPatch({autoReload: false});

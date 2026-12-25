@@ -638,6 +638,13 @@ function sendKoeBridgeEventFrame({socketPath, frame, expectedEventId, timeoutMs 
           finish({ok: false, error: 'bad_ack_schema', stage, detail: String(ack.schema_version)});
           return;
         }
+        // Some bridges cannot attach an event ID to an error. Report only the
+        // bounded reason code; this is not a correlated ACK or a delivery.
+        if (ack.event_id === '' && ack.ack === 'rejected' && ack.queued === false) {
+          const detail = typeof ack.code === 'string' && /^[a-z0-9_]{1,48}$/i.test(ack.code) ? ack.code : null;
+          finish({ok: false, error: 'uncorrelated_rejection', stage, detail});
+          return;
+        }
         if (typeof ack.event_id !== 'string' || ack.event_id !== expectedEventId) {
           finish({ok: false, error: 'ack_event_id_mismatch', stage});
           return;
